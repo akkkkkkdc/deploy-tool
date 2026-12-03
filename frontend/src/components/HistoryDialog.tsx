@@ -30,9 +30,9 @@ export default function HistoryDialog({ onClose }: { onClose: () => void }) {
               <th>状态</th>
               <th>应用</th>
               <th>Jar</th>
-              <th>服务器</th>
-              <th>时间</th>
-              <th>耗时</th>
+              <th className="nowrap">服务器</th>
+              <th className="nowrap">时间</th>
+              <th className="nowrap">耗时</th>
             </tr>
           </thead>
           <tbody>
@@ -45,9 +45,9 @@ export default function HistoryDialog({ onClose }: { onClose: () => void }) {
                   </td>
                   <td>{r.appName}</td>
                   <td className="mono">{r.jarName}</td>
-                  <td className="mono">{r.serverIp}</td>
-                  <td className="mono">{r.deployedAt}</td>
-                  <td className="mono">
+                  <td className="mono nowrap">{r.serverIp}</td>
+                  <td className="mono nowrap">{r.deployedAt}</td>
+                  <td className="mono nowrap">
                     <div>{fmtDuration(r.durationMs)}</div>
                     {r.startupMs > 0 && (
                       <div className="muted">启动 {fmtDuration(r.startupMs)}</div>

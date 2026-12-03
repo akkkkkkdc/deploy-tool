@@ -1419,6 +1419,12 @@ mark.hit {
   border-bottom: none;
 }
 
+/* 这些列里的内容是一整块数字/IP，别被挤到换行 */
+.table th.nowrap,
+.table td.nowrap {
+  white-space: nowrap;
+}
+
 .table td.mono {
   font-family: var(--mono);
   font-size: var(--fs-xs);

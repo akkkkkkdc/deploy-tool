@@ -1,8 +1,16 @@
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
+// 版本号的唯一来源是仓库根目录的 VERSION 文件。
+// 应用界面、GitHub Release、README 都对着它 —— 要改版本只改那一处。
+const version = readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim()
+
 export default defineConfig({
   plugins: [react()],
+  define: {
+    __APP_VERSION__: JSON.stringify(version),
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,

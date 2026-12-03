@@ -12,6 +12,10 @@ jobs:
     # v2 是 Go + Wails，交叉编译到 Windows 需要 mingw，直接用原生 Windows runner。
     runs-on: windows-latest
 
+    permissions:
+      # 发 Release 需要写仓库的权限；PR 场景拿到的仍是只读 token，不影响。
+      contents: write
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,6 +37,27 @@ jobs:
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.2
 
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Output "version: $v"
+
+      - name: Sync version into wails.json
+        shell: pwsh
+        # exe 的文件属性里的版本号。写文件必须不带 BOM —— Go 的 json 解析器不认 BOM。
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          $p = Join-Path $env:GITHUB_WORKSPACE 'wails.json'
+          $j = Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json
+          $j.info.productVersion = $v
+          [System.IO.File]::WriteAllText(
+            $p,
+            ($j | ConvertTo-Json -Depth 10),
+            (New-Object System.Text.UTF8Encoding($false)))
+
       - name: Build
         # wails build 会自己跑前端安装与编译
         run: wails build -o DeployTool
@@ -53,3 +78,20 @@ jobs:
           name: DeployTool-windows-amd64
           path: build/bin/DeployTool.exe
           if-no-files-found: error
+
+      - name: Publish release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: 一键部署工具 v${{ steps.ver.outputs.version }}
+          body: |
+            一键部署工具 v${{ steps.ver.outputs.version }}（Go + Wails v2 / WebView2）
+
+            - Windows 10/11 x64，单文件 exe，解压即用
+            - 完整功能说明与使用方法见仓库 README
+
+            [⬇ 下载 DeployTool.exe](https://github.com/akkkkkkdc/deploy-tool/releases/latest/download/DeployTool.exe)
+          files: build/bin/DeployTool.exe
+          # 让 /releases/latest/ 指向这个 Release，README 里的下载链接就能一直用
+          make_latest: true

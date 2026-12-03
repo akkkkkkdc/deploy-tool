@@ -635,7 +635,7 @@ export default function App() {
             上次部署：{lastHistory.appName} · {lastHistory.deployedAt}
           </span>
         )}
-        <span className="status-item">v2.7 · Go + WebView2</span>
+        <span className="status-item">v{__APP_VERSION__} · Go + WebView2</span>
       </footer>
 
       <Toasts items={toasts} onDismiss={dismissToast} />
