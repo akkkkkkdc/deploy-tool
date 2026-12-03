@@ -1,0 +1,55 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    # v2 是 Go + Wails，交叉编译到 Windows 需要 mingw，直接用原生 Windows runner。
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          # Wails CLI v2.10.2 的 x/tools 与 Go 1.27 不兼容
+          # （报 "internal error: package "encoding/base64" without types"），
+          # 必须用 1.25 构建。
+          go-version: '1.25'
+          cache: true
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.2
+
+      - name: Build
+        # wails build 会自己跑前端安装与编译
+        run: wails build -o DeployTool
+
+      - name: Run Go tests
+        # 必须在 build 之后跑：main.go 用 //go:embed frontend/dist，
+        # 而 frontend/dist 被 .gitignore 排除，干净 clone 里没有它，
+        # 直接 go test ./... 会报 "pattern all:frontend/dist: no matching files found"
+        run: go test ./...
+
+      - name: Rename artifact
+        shell: pwsh
+        run: Move-Item -Path build/bin/DeployTool -Destination build/bin/DeployTool.exe
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeployTool-windows-amd64
+          path: build/bin/DeployTool.exe
+          if-no-files-found: error
