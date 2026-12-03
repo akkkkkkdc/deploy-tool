@@ -12,6 +12,7 @@ import (
 	"deploytool/internal/proc"
 	"deploytool/internal/sshx"
 	"deploytool/internal/store"
+	"deploytool/internal/wintask"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -496,6 +497,10 @@ func (a *App) StartDeploy(appID int) error {
 
 	runtime.EventsEmit(a.ctx, "deploy:start", map[string]any{"appId": ap.ID, "appName": ap.Name})
 
+	// 部署开始：把上一次的部署结果从任务栏图标上清掉，
+	// 换成应用自己的图标（绿色对勾 / 红色叉只在有结果时出现）。
+	wintask.Reset(windowClassName)
+
 	// 点击「部署」的时刻 —— 用来算总耗时。
 	startedAt := time.Now()
 
@@ -535,6 +540,13 @@ func (a *App) StartDeploy(appID int) error {
 		durationMs := time.Since(startedAt).Milliseconds()
 		st.AddHistory(ap.ID, ap.Name, ap.JarName, ap.IP, status, durationMs, result.StartupMs)
 
+		// 部署结束：任务栏图标换成状态色（绿勾 / 红叉）并闪烁，
+		// 用户切到别的窗口时也能一眼看到"成了还是败了"。
+		if err := wintask.Notify(windowClassName, taskStateFor(status)); err != nil {
+			// 换图标失败不该影响部署结果本身。
+			benchLog("任务栏图标更新失败: %v", err)
+		}
+
 		runtime.EventsEmit(a.ctx, "deploy:done", DeployDoneEvent{
 			OK:            result.OK,
 			Error:         result.Err,
@@ -562,6 +574,20 @@ func (a *App) CancelDeploy() error {
 }
 
 // ─── 辅助 ────────────────────────────────────────────────────────────────────
+
+// taskStateFor 把部署状态映射成任务栏图标状态。
+//
+// 取消不算失败 —— 不给红叉，图标恢复原样（StateIdle）。
+func taskStateFor(status string) wintask.State {
+	switch status {
+	case "success":
+		return wintask.StateSuccess
+	case "failed":
+		return wintask.StateFailed
+	default:
+		return wintask.StateIdle
+	}
+}
 
 // ChooseDirectory 弹出目录选择框。
 func (a *App) ChooseDirectory(title, current string) (string, error) {

@@ -1057,6 +1057,108 @@ v2.9.2 验证过的 9 场景（日志段那条 ls1 场景）。
 
 ---
 
+## v2.9.4 变更（续）：任务栏图标 —— 部署结果一眼可见
+
+### ① 用户要什么
+
+> 「每次部署失败或者部署完成底下的任务栏里的图标是否可以根据状态进行闪烁，
+> 只有点击打开后才恢复正常；这样我既可以知道是否部署完成了还知道部署成功还是失败」
+
+拆成三件必须同时满足的事：
+
+1. 部署**有结果**时，任务栏要有动静（不是静悄悄地变了颜色）
+2. 要能分清**成功**还是**失败**
+3. 点开窗口就恢复正常（不用一直闪）
+
+### ② 做法
+
+新增 `internal/wintask` 包（跨平台，非 Windows 是空实现）：
+
+| 步骤 | 实现 |
+|---|---|
+| 找窗口 | `FindWindowW("DeployToolWindow_<pid>")` —— 类名 `main.go` 里本来就有（带 PID 不会认错窗口） |
+| 画图标 | 运行时用 Go 画：实心圆 + 白色勾/叉，拼成 ICO 字节流（16/24/32/48 四尺寸，内嵌 PNG） |
+| 换图标 | `LoadImageW` 把字节流变成 HICON → `WM_SETICON` 同时设 `ICON_BIG`（任务栏）和 `ICON_SMALL`（标题栏） |
+| 闪烁 | `FlashWindowEx(FLASHW_TRAY \| FLASHW_TIMERNOFG)` —— 只闪任务栏按钮，闪到窗口进前台为止 |
+| 停闪 | 自己再轮询一次前台窗口，`FlashWindowEx(FLASHW_STOP)` 兜底（不同 Windows 版本表现不完全一致） |
+
+时序接在 `app.go` 的部署流程上：
+
+- 部署**开始** → `wintask.Reset()`：把上次的绿勾/红叉撤掉，图标恢复应用自己的
+- 部署**结束** → `wintask.Notify(绿勾/红叉)` + 开始闪
+- 部署**被取消** → `StateIdle`：取消不是失败，不给红叉，图标恢复原样
+
+状态映射抽成了纯函数 `taskStateFor(status)` 并有单测锁住
+（`success→绿`、`failed→红`、`cancelled→无`）。
+
+### ③ 踩到的三个坑
+
+**坑 1：FlashWindowEx 的签名我一开始记错了。**
+
+正确签名是 **一个参数**，窗口句柄在结构体里：
+
+```c
+typedef struct {
+  UINT   cbSize;
+  HWND   hwnd;      // ← 句柄在这里
+  DWORD  dwFlags;
+  UINT   uCount;
+  DWORD  dwTimeout;
+} FLASHWINFO;
+BOOL FlashWindowEx([in] PFLASHWINFO pfwi);
+```
+
+我按 `FlashWindowEx(hwnd, pwfi)` 两参数调，API 拿 hwnd 当结构体指针去读，
+**恒返回 FALSE**。标志位也记错了：`FLASHW_TIMER` 是 **4**（不是 0x10），
+「闪到窗口进前台」是 `FLASHW_TIMERNOFG` = **12**。
+
+还有个反直觉的：**返回值不是成功标志**，它返回的是「调用前窗口是不是激活状态」
+—— 后台窗口返回 0 是正常现象，不能拿它判成败。
+
+**坑 2：`ICONINFO` 少了一个 `fIcon` 字段。**
+
+```c
+typedef struct { BOOL fIcon; DWORD xHotspot, yHotspot; HBITMAP hbmMask, hbmColor; } ICONINFO;
+```
+
+少写第一个 `BOOL`，后面字段整体错位 —— 读到的「彩色位图」其实是 AND 掩码
+（1bpp 单色），像素全是黑白，看着像「系统没解码 PNG」。补上 `fIcon` 立刻正常。
+
+**坑 3：只备份大图标，会把标题栏的应用图标清掉。**
+
+Wails 只给窗口单独设了**小图标**（`SetIcon(0, ico)`，应用自己的图标），
+**大图标走窗口类**（系统通用图标）。所以 `WM_GETICON(ICON_BIG)` 取回来是 0。
+
+如果恢复时统一发 `WM_SETICON(small, 0)`，标题栏的应用图标就没了。
+必须大小图标**分别备份、分别还原**，哪怕原值是 0 也要发消息
+（发 0 的语义是「去掉窗口自己这个图标」，正好回到窗口类的图标）。
+
+### ④ 怎么验证
+
+三层，全是实打实跑的：
+
+| 层 | 验什么 | 结果 |
+|---|---|---|
+| 单元测试 | ICO 字节结构；**Windows 自己加载** ICO 后读回的像素 | 绿 529px / 红 512px，白色符号 84/96px |
+| 真实窗口测试 | 私有桌面（`CreateDesktop` + `SetThreadDesktop`）上建可见窗口，跑 `Notify` → 读回像素 → `Reset` | 7/7 通过 |
+| 真实程序端到端 | `dtshot` 在私有桌面启动**真 exe**，按类名找到真实 Wails 窗口，换图标 → 读回像素 → 还原 | 3/3 通过 |
+
+端到端那次的实际输出（`internal/wintask/wintask_e2e_test.go`）：
+
+```
+找到真实窗口 class=DeployToolWindow_30332 hwnd=130a4a
+原始图标 big=0 small=780845
+成功: 绿=529 红=0 白=84
+失败: 绿=0 红=512 白=96
+Reset 后 big=0 small=780845        ← 小图标原样恢复，没被清掉
+```
+
+**没能自动验的**：任务栏按钮「闪」这件事本身。隔离环境里没有 Explorer，
+任务栏上根本没有按钮可闪，只能确认 API 调用不炸、参数对。
+**这一项要用户在自己机器上部署一次、用眼睛确认。**
+
+---
+
 ## 为什么重写
 
 原版最大的问题是「双击 exe 打开太慢」。逐项拆开看，慢在四处，且都 PyQt6/PyInstaller 本身无关：
@@ -1286,6 +1388,7 @@ deploy-tool/
 │   ├── secrets/            # DPAPI 加解密 + 旧版 Fernet 解密
 │   ├── proc/               # 本地子进程窗口控制（不弹控制台窗口）+ ShellExecuteW 打开文件夹
 │   ├── sshx/               # SSH / SFTP 连接封装
+│   ├── wintask/            # 任务栏图标：按部署结果换图标 + 闪烁
 │   └── deploy/             # 部署流水线
 ├── frontend/               # React + TypeScript + Vite
 │   └── src/
@@ -1303,6 +1406,9 @@ deploy-tool/
 
 - `go vet ./...` 通过
 - `go test ./...` 通过（含旧版 Fernet 加解密往返、错误种子、垃圾输入）
+- `go test ./...` 还覆盖**任务栏图标**这条链路：
+  ICO 字节结构、Windows 自己加载 ICO 后的像素、真实窗口上的
+  `Notify → 读回像素 → Reset`、状态映射（`taskStateFor`）
 - `tsc --noEmit` 严格模式通过（`strict` + `noUnusedLocals` + `noUnusedParameters`）
 - `vite build` 通过
 - 旧版 Fernet 解密实现已用**本机真实数据库中的 3 条密文**校验 HMAC 签名通过

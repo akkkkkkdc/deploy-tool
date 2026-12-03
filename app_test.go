@@ -3,7 +3,31 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"deploytool/internal/wintask"
 )
+
+// TestTaskStateFor 部署状态 → 任务栏图标状态的映射。
+//
+// 关键：取消**不能**映射成失败 —— 用户按了取消不是部署出错，
+// 给个红叉会误导人。
+func TestTaskStateFor(t *testing.T) {
+	cases := []struct {
+		status string
+		want   wintask.State
+	}{
+		{"success", wintask.StateSuccess},
+		{"failed", wintask.StateFailed},
+		{"cancelled", wintask.StateIdle},
+		{"", wintask.StateIdle},
+		{"unknown", wintask.StateIdle},
+	}
+	for _, c := range cases {
+		if got := taskStateFor(c.status); got != c.want {
+			t.Errorf("taskStateFor(%q) = %v，期望 %v", c.status, got, c.want)
+		}
+	}
+}
 
 // TestFillScriptTemplate 已知的两个占位符要替掉，不知道的三个要留着。
 func TestFillScriptTemplate(t *testing.T) {
