@@ -1,33 +1,26 @@
-﻿# Python
-__pycache__/
-*.py[cod]
-*.pyc
-*.egg-info/
-*.egg
-venv/
-.venv/
-env/
-ENV/
+# 构建产物
+build/bin/
+frontend/dist/
+frontend/node_modules/
+node_modules/
 
-# PyInstaller
-*.spec
-dist/
-build/
+# Go
 *.exe
+*.test
+*.out
+
+# Wails
+wails.log
+# Wails 自动生成的绑定：前端刻意不依赖它（直接调 window.go.main.App），
+# wails build 时会重新生成
+frontend/wailsjs/
+frontend/package.json.md5
 
 # IDE
-.vscode/
 .idea/
+.vscode/
+*.swp
 
-# Git
-.git/
-
-# Logs
-*.log
-
-# OS
-.DS_Store
+# 系统
 Thumbs.db
-
-# Top-level onedir output (also covered by dist/ above, but be safe)
-DeployTool/
+.DS_Store

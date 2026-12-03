@@ -1,0 +1,79 @@
+/* ============================================================
+   设计令牌
+   ------------------------------------------------------------
+   刻意规避「AI 生成感」的常见特征：
+   - 不使用紫蓝渐变作为主色，改为单一低饱和强调色
+   - 不堆叠圆角卡片与发光阴影，改用 1px 描边划分层级
+   - 字号偏小、间距紧凑，贴近桌面工具而非营销落地页
+   ============================================================ */
+
+:root {
+  /* ── 表面 ───────────────────────────────────────────── */
+  --bg: #0d1117;
+  --bg-elev: #11161f;
+  --surface: #161c25;
+  --surface-2: #1c232e;
+  --surface-3: #232b38;
+  --border: #262e3a;
+  --border-strong: #38414f;
+
+  /* ── 文本 ───────────────────────────────────────────── */
+  --text: #e6edf3;
+  --text-2: #9aa7b8;
+  --text-3: #6b7787;
+
+  /* ── 语义色 ─────────────────────────────────────────── */
+  --accent: #4c8dff;
+  --accent-hover: #3d7cf0;
+  --accent-press: #3268d4;
+  --accent-soft: rgba(76, 141, 255, 0.13);
+  --accent-line: rgba(76, 141, 255, 0.42);
+
+  --ok: #3fb950;
+  --ok-soft: rgba(63, 185, 80, 0.12);
+  --warn: #d6a12a;
+  --warn-soft: rgba(214, 161, 42, 0.12);
+  --err: #f0534a;
+  --err-soft: rgba(240, 83, 74, 0.12);
+
+  /* ── 尺寸 ───────────────────────────────────────────── */
+  --r-xs: 3px;
+  --r-sm: 4px;
+  --r: 6px;
+  --r-lg: 8px;
+  --r-xl: 10px;
+
+  --sidebar-w: 340px;
+  --sidebar-min: 260px;
+  --sidebar-max: 620px;
+
+  --titlebar-h: 44px;
+  --statusbar-h: 26px;
+
+  /* ── 字体 ───────────────────────────────────────────── */
+  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI",
+    "PingFang SC", "Hiragino Sans GB", system-ui, -apple-system, sans-serif;
+  --mono: "Cascadia Mono", "JetBrains Mono", "Sarasa Mono SC", Consolas,
+    "Courier New", monospace;
+
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-base: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 19px;
+
+  /* ── 动效 ───────────────────────────────────────────── */
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --fast: 110ms;
+  --normal: 180ms;
+
+  --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.5);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

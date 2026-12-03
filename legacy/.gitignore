@@ -1,0 +1,33 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.pyc
+*.egg-info/
+*.egg
+venv/
+.venv/
+env/
+ENV/
+
+# PyInstaller
+*.spec
+dist/
+build/
+*.exe
+
+# IDE
+.vscode/
+.idea/
+
+# Git
+.git/
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Top-level onedir output (also covered by dist/ above, but be safe)
+DeployTool/

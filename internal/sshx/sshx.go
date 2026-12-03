@@ -1,0 +1,247 @@
+// Package sshx 封装 SSH / SFTP 连接与远程操作。
+package sshx
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+// Conn 一条 SSH 连接（含 SFTP 通道）。
+type Conn struct {
+	client *ssh.Client
+	sftp   *sftp.Client
+
+	mu     sync.Mutex
+	closed bool
+}
+
+// HostKeyInfo 主机密钥信息。
+type HostKeyInfo struct {
+	Fingerprint string `json:"fingerprint"`
+	KeyType     string `json:"keyType"`
+}
+
+// Dial 建立 SSH 连接。
+//
+// hostKeyCheck 用于 TOFU（首次使用即信任）主机密钥校验：
+// 返回非 nil 错误表示拒绝该主机密钥。若连接成功且此前没有记录，
+// 实际使用的指纹会通过返回值给出，调用方应将其持久化。
+func Dial(host string, port int, user, password string, timeout time.Duration,
+	hostKeyCheck func(fingerprint string) error) (*Conn, HostKeyInfo, error) {
+
+	if port <= 0 {
+		port = 22
+	}
+	if hostKeyCheck == nil {
+		hostKeyCheck = func(string) error { return nil }
+	}
+
+	var seen HostKeyInfo
+
+	cfg := &ssh.ClientConfig{
+		User: user,
+		Auth: []ssh.AuthMethod{
+			ssh.Password(password),
+			// 部分服务器只允许 keyboard-interactive 交互式密码认证
+			ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+				answers := make([]string, len(questions))
+				for i := range questions {
+					answers[i] = password
+				}
+				return answers, nil
+			}),
+		},
+		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			fp := ssh.FingerprintSHA256(key)
+			seen = HostKeyInfo{Fingerprint: fp, KeyType: key.Type()}
+			return hostKeyCheck(fp)
+		},
+		Timeout: timeout,
+	}
+
+	addr := net.JoinHostPort(host, fmt.Sprint(port))
+	client, err := ssh.Dial("tcp", addr, cfg)
+	if err != nil {
+		return nil, HostKeyInfo{}, classifyDialError(err, host, port)
+	}
+
+	conn := &Conn{client: client}
+	sftpClient, err := sftp.NewClient(client)
+	if err != nil {
+		client.Close()
+		return nil, HostKeyInfo{}, fmt.Errorf("打开 SFTP 通道失败: %w", err)
+	}
+	conn.sftp = sftpClient
+	return conn, seen, nil
+}
+
+// classifyDialError 把底层错误翻译成用户能看懂的提示。
+func classifyDialError(err error, host string, port int) error {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "unable to authenticate") || strings.Contains(msg, "no supported methods"):
+		return fmt.Errorf("SSH 认证失败：用户名或密码错误（服务器 %s:%d）", host, port)
+	case strings.Contains(msg, "i/o timeout") || strings.Contains(msg, "context deadline exceeded"):
+		return fmt.Errorf("SSH 连接超时：服务器 %s:%d 无响应，请检查服务器状态、防火墙与端口", host, port)
+	case strings.Contains(msg, "connection refused"):
+		return fmt.Errorf("SSH 连接被拒绝：%s:%d 未开放 SSH 服务", host, port)
+	case strings.Contains(msg, "no such host"):
+		return fmt.Errorf("无法解析主机名：%s", host)
+	case strings.Contains(msg, "host key") || strings.Contains(msg, "mismatch"):
+		return err
+	default:
+		return fmt.Errorf("SSH 连接失败：%s:%d — %w", host, port, err)
+	}
+}
+
+// Close 关闭连接。
+func (c *Conn) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	c.closed = true
+	if c.sftp != nil {
+		_ = c.sftp.Close()
+	}
+	if c.client != nil {
+		return c.client.Close()
+	}
+	return nil
+}
+
+// Upload 上传本地文件到远程路径，并回调进度。
+func (c *Conn) Upload(localPath, remotePath string, progress func(sent, total int64)) error {
+	local, err := os.Open(localPath)
+	if err != nil {
+		return fmt.Errorf("打开本地文件失败: %w", err)
+	}
+	defer local.Close()
+
+	info, err := local.Stat()
+	if err != nil {
+		return fmt.Errorf("读取本地文件信息失败: %w", err)
+	}
+	total := info.Size()
+
+	remote, err := c.sftp.Create(remotePath)
+	if err != nil {
+		return fmt.Errorf("创建远程文件失败 (%s): %w", remotePath, err)
+	}
+	defer remote.Close()
+
+	var written int64
+	buf := make([]byte, 64*1024)
+	for {
+		n, rerr := local.Read(buf)
+		if n > 0 {
+			w, werr := remote.Write(buf[:n])
+			written += int64(w)
+			if progress != nil {
+				progress(written, total)
+			}
+			if werr != nil {
+				return fmt.Errorf("写入远程文件失败: %w", werr)
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return fmt.Errorf("读取本地文件失败: %w", rerr)
+		}
+	}
+	return nil
+}
+
+// WriteFile 写一个小的文本文件到远程。
+func (c *Conn) WriteFile(remotePath, content string) error {
+	f, err := c.sftp.Create(remotePath)
+	if err != nil {
+		return fmt.Errorf("创建远程文件失败 (%s): %w", remotePath, err)
+	}
+	defer f.Close()
+	if _, err := f.Write([]byte(content)); err != nil {
+		return fmt.Errorf("写入远程文件失败: %w", err)
+	}
+	return nil
+}
+
+// ExecCapture 执行一条命令并返回标准输出。
+func (c *Conn) ExecCapture(cmd string) (string, error) {
+	session, err := c.client.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer session.Close()
+	var out, errBuf bytes.Buffer
+	session.Stdout = &out
+	session.Stderr = &errBuf
+	if err := session.Run(cmd); err != nil {
+		msg := strings.TrimSpace(errBuf.String())
+		if msg != "" {
+			return out.String(), fmt.Errorf("%s（%s）", err, msg)
+		}
+		return out.String(), err
+	}
+	return out.String(), nil
+}
+
+// RunStream 执行命令并实时回调每一行输出。
+func (c *Conn) RunStream(cmd string, onLine func(string)) error {
+	session, err := c.client.NewSession()
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+
+	lw := &lineWriter{onLine: onLine}
+	session.Stdout = lw
+	session.Stderr = lw
+	return session.Run(cmd)
+}
+
+// lineWriter 把任意切分的字节流还原成行。
+type lineWriter struct {
+	mu     sync.Mutex
+	buf    []byte
+	onLine func(string)
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			break
+		}
+		line := strings.TrimRight(string(w.buf[:i]), "\r")
+		w.buf = w.buf[i+1:]
+		if w.onLine != nil {
+			w.onLine(line)
+		}
+	}
+	return len(p), nil
+}
+
+// Flush 输出缓冲区中剩余的半行。
+func (w *lineWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.buf) > 0 && w.onLine != nil {
+		w.onLine(strings.TrimRight(string(w.buf), "\r"))
+	}
+	w.buf = nil
+}

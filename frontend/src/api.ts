@@ -1,0 +1,96 @@
+import type {
+  AppItem,
+  Group,
+  HistoryItem,
+  HostKey,
+  Server,
+  Settings,
+} from './types'
+
+/**
+ * Wails 会在页面里注入 window.go.main.App 与 window.runtime。
+ * 这里直接使用它们，避免依赖 wails 代码生成目录，前端可独立构建。
+ */
+declare global {
+  interface Window {
+    go?: {
+      main: {
+        App: Record<string, (...args: any[]) => Promise<any>>
+      }
+    }
+    runtime?: {
+      EventsOn: (name: string, cb: (...data: any[]) => void) => () => void
+      EventsOff: (name: string) => void
+      Quit: () => void
+    }
+  }
+}
+
+function backend() {
+  const b = window.go?.main?.App
+  if (!b) {
+    throw new Error('后端未就绪')
+  }
+  return b
+}
+
+export const API = {
+  isReady: () => window.go?.main?.App?.IsReady?.() ?? Promise.resolve(false),
+
+  listServers: () => backend().ListServers() as Promise<Server[]>,
+  saveServer: (s: Server, password: string) =>
+    backend().SaveServer(s, password) as Promise<number>,
+  deleteServer: (id: number) => backend().DeleteServer(id) as Promise<void>,
+  /** 解密取回服务器密码，仅用于编辑弹窗回显。 */
+  getServerPassword: (id: number) => backend().GetServerPassword(id) as Promise<string>,
+
+  listApps: () => backend().ListApps() as Promise<AppItem[]>,
+  saveApp: (a: AppItem) => backend().SaveApp(a) as Promise<number>,
+  deleteApp: (id: number) => backend().DeleteApp(id) as Promise<void>,
+  moveApp: (appId: number, serverId: number) =>
+    backend().MoveApp(appId, serverId) as Promise<void>,
+  copyApp: (id: number) => backend().CopyApp(id) as Promise<AppItem>,
+
+  listGroups: () => backend().ListGroups() as Promise<Group[]>,
+  createGroup: (name: string) => backend().CreateGroup(name) as Promise<number>,
+  renameGroup: (oldName: string, newName: string) =>
+    backend().RenameGroup(oldName, newName) as Promise<void>,
+  deleteGroup: (name: string) => backend().DeleteGroup(name) as Promise<void>,
+  moveServersToGroup: (ids: number[], group: string) =>
+    backend().MoveServersToGroup(ids, group) as Promise<void>,
+
+  getSettings: () => backend().GetSettings() as Promise<Settings>,
+  saveSettings: (s: Settings) => backend().SaveSettings(s) as Promise<void>,
+
+  listHistory: (limit = 20) => backend().ListHistory(limit) as Promise<HistoryItem[]>,
+  helpText: () => backend().HelpText() as Promise<string>,
+
+  listHostKeys: () => backend().ListHostKeys() as Promise<HostKey[]>,
+  forgetHostKey: (host: string, port: number) =>
+    backend().ForgetHostKey(host, port) as Promise<void>,
+
+  testConnection: (host: string, port: number, user: string, password: string) =>
+    backend().TestConnection(host, port, user, password) as Promise<{
+      ok: boolean
+      message: string
+      fingerprint: string
+    }>,
+
+  startDeploy: (appId: number) => backend().StartDeploy(appId) as Promise<void>,
+  cancelDeploy: () => backend().CancelDeploy() as Promise<void>,
+
+  chooseDirectory: (title: string, current: string) =>
+    backend().ChooseDirectory(title, current) as Promise<string>,
+  revealPath: (path: string) => backend().RevealPath(path) as Promise<void>,
+}
+
+export function onEvent(name: string, cb: (...data: any[]) => void): () => void {
+  return window.runtime?.EventsOn(name, cb) ?? (() => undefined)
+}
+
+/** 把后端返回的错误统一转成可读文案。 */
+export function errText(e: unknown): string {
+  if (typeof e === 'string') return e
+  if (e instanceof Error) return e.message
+  return String(e ?? '未知错误')
+}

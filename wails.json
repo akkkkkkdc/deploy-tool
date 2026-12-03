@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "deploy-tool",
+  "outputfilename": "DeployTool",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "deploy-tool"
+  },
+  "info": {
+    "companyName": "",
+    "productName": "一键部署工具",
+    "productVersion": "2.0.0",
+    "copyright": "",
+    "comments": "Java 微服务一键部署工具"
+  }
+}
