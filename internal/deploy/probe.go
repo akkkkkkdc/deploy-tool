@@ -17,10 +17,15 @@ const (
 	DefaultProbeInterval = 30 * time.Second
 	// DefaultProbeAttempts 最多探活几次。
 	DefaultProbeAttempts = 5
-	// probeLogLines 失败时抓取多少行远端日志。
-	probeLogLines = 60
+	// probeLogShow 失败时每个日志文件最多展示多少行。
+	probeLogShow = 80
 	// probeLogScan 一次抓多少行日志用于判定（比展示的多）。
 	probeLogScan = 300
+	// probeLogMaxBytes 单个日志文件最多取多少字节的新增内容。
+	//
+	// 上限是为了防止一次传输把 SSH 通道塞满：
+	// 日志可能是几 MB 的二进制/超长行，取尾部一段就够了。
+	probeLogMaxBytes = 128 * 1024
 )
 
 // ProbeOptions 一次探活的配置。
@@ -31,18 +36,20 @@ type ProbeOptions struct {
 	JarName string
 	// URL 健康检查地址（可选）。配了就多一路判定，能确认应用真的可用了。
 	URL string
-	// LogFile 启动日志文件名（可选）。支持绝对路径，或相对 Dir 的相对路径。
-	// 配了就能从日志里读出精确的启动耗时与失败原因。
+	// LogFile 用户显式指定的日志文件（可选）。支持绝对路径，或相对 Dir 的相对路径。
+	//
+	// 界面上已经不给入口了（v2.9.1 剔除），但老配置里可能还留着值 ——
+	// 留着就当"额外的候选文件"一起读，不影响自动扫描。
 	LogFile string
-	// LogPath 启动**之前**解析出的日志文件绝对路径（可选）。
-	// 探活时用它判断「当前读到的这个日志是不是本次启动写的那个」。
-	LogPath string
-	// LogSize 启动之前 LogPath 那个文件的大小（字节）。
+	// LogSnap 部署启动**之前**抓的远端日志快照。
 	//
 	// 用途：只读本次启动新写出来的内容。
 	// 用户自己的脚本如果用 >> 追加日志，上一轮的 "Started X in 12 seconds"
 	// 还留在文件里 —— 不做偏移就会把旧内容当成本次启动成功的证据。
-	LogSize int64
+	//
+	// 快照同时记录了当时的时间和每个候选文件的大小，
+	// 所以能分清「这次新写出来的」和「上一轮遗留的」。
+	LogSnap LogSnapshot
 	// Port 服务端口（可选）。用户填了就优先用它判定就绪。
 	Port int
 	// Interval 探活间隔，默认 30 秒。
@@ -72,11 +79,25 @@ type ProbeResult struct {
 	Port int
 	// PID 应用进程号（0 = 还没出现）。
 	PID int
-	// LogTail 远端日志尾部，失败时打出来给用户看。
+	// LogTail 本次启动新写出来的日志内容（所有文件拼在一起），失败时打出来给用户看。
 	LogTail []string
+	// Logs 本次启动新写出来的日志，按文件分开。
+	//
+	// 失败时按文件展示更清楚：用户能一眼看出是哪个日志出的问题。
+	Logs []ProbeLogFile
+	// LogFile 上面那段内容出自哪个日志文件（空 = 没找到可读的日志）。
+	LogFile string
 	// LogStartupText 从日志里读到的启动耗时描述。
 	// Spring Boot 会打印 "Started Xxx in 12.345 seconds"，这是最精确的启动耗时。
 	LogStartupText string
+}
+
+// ProbeLogFile 一个日志文件里**本次新增**的内容。
+type ProbeLogFile struct {
+	// File 日志文件的绝对路径。
+	File string
+	// Lines 本次新增的日志行。
+	Lines []string
 }
 
 // startedRe 匹配 Spring Boot 的启动完成日志：
@@ -182,6 +203,8 @@ func Probe(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) ProbeResult {
 			logf("warn", "  日志里已有明确的失败信息：%s", hit)
 		}
 		res.LogTail = one.logTail
+		res.Logs = one.logs
+		res.LogFile = one.logFile
 	}
 
 	res.StartupMs = time.Since(started).Milliseconds()
@@ -281,9 +304,11 @@ type probeOnceResult struct {
 	ports []portState
 	// http 健康检查响应码。
 	http string
-	// logFile 实际读的日志文件。
+	// logs 本次启动新写出来的日志，按文件分开。
+	logs []ProbeLogFile
+	// logFile 实际读的日志文件（第一个）。
 	logFile string
-	// logTail 日志内容（本次启动新写出来的部分）。
+	// logTail 日志内容（本次启动新写出来的部分，所有文件拼起来）。
 	logTail []string
 }
 
@@ -384,65 +409,109 @@ func probeOnce(conn *sshx.Conn, opt ProbeOptions) probeOnceResult {
 // parseProbeOutput 解析探活命令的输出。
 func parseProbeOutput(out string) probeOnceResult {
 	r := probeOnceResult{}
-	sections := map[string][]string{}
-	var cur string
 	lines := strings.Split(out, "\n")
 	// 末尾的换行会切出一个空串，那不是日志内容。
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
+
+	// 日志段的结构是：
+	//   __DT_FILE__ <绝对路径>
+	//   __DT_BODY__
+	//   <若干行>
+	//   __DT_FILE__ <下一个文件>
+	//   ...
+	// 同一段里可能有好几个文件（用户日志在 logs/ 子目录，还有归档目录）。
+	var curFile string
+	var curLines []string
+	inBody := false
+	flush := func() {
+		if curFile == "" {
+			return
+		}
+		r.logs = append(r.logs, ProbeLogFile{File: curFile, Lines: curLines})
+		r.logTail = append(r.logTail, curLines...)
+		curFile = ""
+		curLines = nil
+	}
+
+	section := ""
 	for _, line := range lines {
 		line = strings.TrimRight(line, "\r")
-		switch strings.TrimSpace(line) {
+		trimmed := strings.TrimSpace(line)
+
+		if section == "logs" {
+			switch {
+			case strings.HasPrefix(trimmed, "__DT_FILE__"):
+				flush()
+				curFile = strings.TrimSpace(strings.TrimPrefix(trimmed, "__DT_FILE__"))
+				inBody = false
+				continue
+			case trimmed == "__DT_BODY__":
+				inBody = true
+				continue
+			case trimmed == "__PORTS__":
+				flush()
+				section = "ports"
+				continue
+			case trimmed == "__HTTP__":
+				flush()
+				section = "http"
+				continue
+			}
+			if inBody && curFile != "" {
+				curLines = append(curLines, line)
+			}
+			continue
+		}
+
+		switch trimmed {
 		case "__PID__":
-			cur = "pid"
+			section = "pid"
 			continue
 		case "__PORTS__":
-			cur = "ports"
+			section = "ports"
 			continue
 		case "__HTTP__":
-			cur = "http"
+			section = "http"
 			continue
-		case "__LOGFILE__":
-			cur = "logfile"
-			continue
-		case "__LOGTAIL__":
-			cur = "logtail"
+		case "__LOGS__":
+			section = "logs"
 			continue
 		}
-		if cur != "" {
-			sections[cur] = append(sections[cur], line)
+
+		switch section {
+		case "pid":
+			if v, err := strconv.Atoi(strings.TrimSpace(line)); err == nil && v > 0 && r.pid == 0 {
+				r.pid = v
+			}
+		case "ports":
+			l := trimmed
+			if l == "" {
+				continue
+			}
+			// 格式： 端口:是否在监听:HTTP 响应码
+			parts := strings.Split(l, ":")
+			if len(parts) < 2 {
+				continue
+			}
+			p, err := strconv.Atoi(parts[0])
+			if err != nil || p <= 0 || p > 65535 {
+				continue
+			}
+			st := portState{Port: p, Listening: parts[1] == "1", HTTP: "-"}
+			if len(parts) >= 3 {
+				st.HTTP = parts[2]
+			}
+			r.ports = append(r.ports, st)
+		case "http":
+			r.http = strings.TrimSpace(r.http + trimmed)
 		}
 	}
-	for _, l := range sections["pid"] {
-		if v, err := strconv.Atoi(strings.TrimSpace(l)); err == nil && v > 0 {
-			r.pid = v
-			break
-		}
+	flush()
+	if len(r.logs) > 0 {
+		r.logFile = r.logs[0].File
 	}
-	for _, l := range sections["ports"] {
-		l = strings.TrimSpace(l)
-		if l == "" {
-			continue
-		}
-		// 格式： 端口:是否在监听:HTTP 响应码
-		parts := strings.Split(l, ":")
-		if len(parts) < 2 {
-			continue
-		}
-		p, err := strconv.Atoi(parts[0])
-		if err != nil || p <= 0 || p > 65535 {
-			continue
-		}
-		st := portState{Port: p, Listening: parts[1] == "1", HTTP: "-"}
-		if len(parts) >= 3 {
-			st.HTTP = parts[2]
-		}
-		r.ports = append(r.ports, st)
-	}
-	r.http = strings.TrimSpace(strings.Join(sections["http"], ""))
-	r.logFile = strings.TrimSpace(strings.Join(sections["logfile"], ""))
-	r.logTail = sections["logtail"]
 	return r
 }
 
@@ -458,7 +527,6 @@ func parseProbeOutput(out string) probeOnceResult {
 const probeScriptTemplate = `{
 _dir=@DIR@
 _jar=@JAR@
-_logpath=@LOGPATH@
 echo '__PID__'
 _pid=""
 _pid_any=""
@@ -479,27 +547,67 @@ if [ -z "$_pid" ]; then
 fi
 echo "$_pid"
 
-echo '__LOGFILE__'
-_logfile=@LOGFILE@
-if [ -z "$_logfile" ]; then
-  _f=$(ls -1t *.log nohup.out 2>/dev/null | head -1)
-  [ -n "$_f" ] && _logfile="$_dir/$_f"
-fi
-echo "$_logfile"
-
-echo '__LOGTAIL__'
-_off=0
-if [ -n "$_logfile" ] && [ -f "$_logfile" ]; then
-  _cur=$(wc -c < "$_logfile" 2>/dev/null | tr -d ' ')
-  if [ "$_logfile" = "$_logpath" ] && [ -n "$_cur" ] && [ "$_cur" -ge "@LOGSIZE@" ]; then
-    _off=@LOGSIZE@
+echo '__LOGS__'
+_snap=@SNAP@
+_start=@STARTUNIX@
+_now=$(date +%s 2>/dev/null)
+case "$_now" in ''|*[!0-9]*) _now=0 ;; esac
+_mtime() {
+  _m=$(stat -c %Y "$1" 2>/dev/null) || _m=$(stat -f %m "$1" 2>/dev/null) || _m=''
+  printf '%s' "$_m"
+}
+_recent() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  if [ "$_start" -gt 0 ]; then
+    [ "$1" -ge "$_start" ] && return 0
+    return 1
   fi
-fi
-_log=""
-if [ -n "$_logfile" ] && [ -f "$_logfile" ]; then
-  _log=$(tail -c +$((_off+1)) "$_logfile" 2>/dev/null | tail -n @LOGLINES@)
-  [ -n "$_log" ] && printf '%s\n' "$_log"
-fi
+  [ "$_now" -gt 0 ] || return 1
+  [ $((_now - $1)) -le 600 ] && return 0
+  return 1
+}
+_logport=""
+_done=""
+for _f in @CANDS@; do
+  [ -f "$_f" ] || continue
+  case "$_f" in
+    /*) _abs="$_f" ;;
+    *)  _abs="$_dir/$_f" ;;
+  esac
+  case " $_done " in *" $_abs "*) continue ;; esac
+  _done="$_done $_abs"
+  _cur=$(wc -c < "$_abs" 2>/dev/null | tr -d ' ')
+  case "$_cur" in ''|*[!0-9]*) _cur=0 ;; esac
+  [ "$_cur" -gt 0 ] || continue
+  _known=0
+  _old=0
+  if [ -n "$_snap" ]; then
+    _old=$(printf '%s\n' "$_snap" | awk -v p="$_abs" 'index($0, p "|") == 1 { print substr($0, length(p) + 2); exit }')
+    case "$_old" in ''|*[!0-9]*) _old=0 ;; *) _known=1 ;; esac
+  fi
+  if [ "$_known" = "1" ]; then
+    if [ "$_cur" -gt "$_old" ]; then
+      _off=$_old
+    elif [ "$_cur" -lt "$_old" ]; then
+      _recent "$(_mtime "$_abs")" || continue
+      _off=0
+    else
+      continue
+    fi
+  else
+    _recent "$(_mtime "$_abs")" || continue
+    _off=0
+  fi
+  _body=$(tail -c +$((_off + 1)) "$_abs" 2>/dev/null | tail -c @MAXBYTES@ | tr -d '\000' | tail -n @LOGLINES@)
+  [ -n "$_body" ] || continue
+  echo "__DT_FILE__ $_abs"
+  echo '__DT_BODY__'
+  printf '%s\n' "$_body"
+  if [ -z "$_logport" ]; then
+    _lp=$(printf '%s\n' "$_body" | grep -i 'started on port' | head -1 | sed 's/.*started on port[^0-9]*\([0-9][0-9]*\).*/\1/')
+    case "$_lp" in ''|*[!0-9]*) ;; *) _logport=$_lp ;; esac
+  fi
+done
 
 echo '__PORTS__'
 _laddr=$( (ss -lnt 2>/dev/null | awk 'NR>1 {print $4}'; netstat -lnt 2>/dev/null | awk 'NR>2 {print $4}') 2>/dev/null)
@@ -514,7 +622,6 @@ _is_listening() {
 }
 _cands=""
 [ -n "@USERPORT@" ] && _cands="@USERPORT@"
-_logport=$(printf '%s\n' "$_log" | grep -i 'started on port' | tr 'A-Z' 'a-z' | sed 's/.*started on port[^0-9]*\([0-9][0-9]*\).*/\1/' | head -1)
 [ -n "$_logport" ] && _cands="$_cands $_logport"
 if [ -n "$_pid" ]; then
   _pp=$( (ss -lntp 2>/dev/null | grep -F "pid=$_pid," | awk '{print $4}'; netstat -lntp 2>/dev/null | grep -F "$_pid/" | awk '{print $4}') 2>/dev/null)
@@ -546,21 +653,16 @@ echo '__HTTP__'
 
 // probeCommand 拼出一次探活要执行的 shell 命令。
 func probeCommand(opt ProbeOptions) string {
-	dir := strings.ReplaceAll(strings.TrimSpace(opt.Dir), "\\", "/")
-	if dir == "" {
-		dir = "."
-	}
+	dir := normalizeRemoteDir(opt.Dir)
 	jar := strings.TrimSpace(opt.JarName)
 
-	// 日志文件：配了就用它，没配就在远端目录里挑最近修改的那个。
-	logFile := strings.TrimSpace(opt.LogFile)
-	if logFile != "" {
-		logFile = strings.ReplaceAll(logFile, "\\", "/")
-		if !strings.HasPrefix(logFile, "/") {
-			logFile = dir + "/" + logFile
-		}
+	// 候选日志文件：部署目录往下 0~2 层的 *.log / *.out / nohup.out，
+	// 加上用户显式指定的那个（老配置里可能还留着）。
+	cands := strings.Join(logGlobPatterns, " ")
+	if extra := strings.TrimSpace(opt.LogFile); extra != "" {
+		extra = strings.ReplaceAll(extra, "\\", "/")
+		cands += " " + shQuote(remoteAbsPath(dir, extra))
 	}
-	logPath := strings.ReplaceAll(strings.TrimSpace(opt.LogPath), "\\", "/")
 
 	// 健康检查：远端 curl 优先，其次 wget，都没有就标记 NOCURL。
 	httpCmd := "echo -"
@@ -576,66 +678,18 @@ func probeCommand(opt ProbeOptions) string {
 	if opt.Port > 0 && opt.Port < 65536 {
 		userPort = strconv.Itoa(opt.Port)
 	}
-	logSize := opt.LogSize
-	if logSize < 0 {
-		logSize = 0
-	}
 
 	script := strings.NewReplacer(
 		"@JAR@", shQuote(jar),
 		"@DIR@", shQuote(dir),
-		"@LOGFILE@", shQuote(logFile),
-		"@LOGPATH@", shQuote(logPath),
-		"@LOGSIZE@", strconv.FormatInt(logSize, 10),
+		"@SNAP@", shQuote(opt.LogSnap.shell()),
+		"@STARTUNIX@", strconv.FormatInt(opt.LogSnap.StartUnix, 10),
+		"@CANDS@", cands,
+		"@MAXBYTES@", strconv.Itoa(probeLogMaxBytes),
 		"@LOGLINES@", strconv.Itoa(probeLogScan),
 		"@USERPORT@", userPort,
 		"@HTTPCMD@", httpCmd,
 	).Replace(probeScriptTemplate)
 
 	return fmt.Sprintf("cd %s && %s", shQuote(dir), script)
-}
-
-// resolveRemoteLog 解析远端部署目录里实际会被写入的日志文件，返回路径和当前大小。
-//
-// 在**启动之前**调用一次，把「这次启动会往哪个文件写、写之前它多大」记下来。
-// 探活时据此只读本次新增的内容 —— 否则上一轮启动留下的
-// "Started X in 12 seconds" 会把探活骗过去。
-func resolveRemoteLog(conn *sshx.Conn, dir, logFile string) (path string, size int64) {
-	dir = strings.ReplaceAll(strings.TrimSpace(dir), "\\", "/")
-	if dir == "" {
-		dir = "."
-	}
-	logFile = strings.TrimSpace(logFile)
-	if logFile != "" {
-		logFile = strings.ReplaceAll(logFile, "\\", "/")
-		if !strings.HasPrefix(logFile, "/") {
-			logFile = dir + "/" + logFile
-		}
-	}
-	cmd := fmt.Sprintf(`cd %s && {
-  _dir=%s
-  _f=%s
-  if [ -z "$_f" ]; then
-    _x=$(ls -1t *.log nohup.out 2>/dev/null | head -1)
-    [ -n "$_x" ] && _f="$_dir/$_x"
-  fi
-  echo "$_f"
-  if [ -n "$_f" ] && [ -f "$_f" ]; then wc -c < "$_f" 2>/dev/null | tr -d ' '; echo; fi
-}`, shQuote(dir), shQuote(dir), shQuote(logFile))
-
-	out, err := conn.ExecCapture(cmd)
-	if err != nil {
-		return "", 0
-	}
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) == 0 {
-		return "", 0
-	}
-	path = strings.TrimSpace(lines[0])
-	if len(lines) > 1 {
-		if n, err := strconv.ParseInt(strings.TrimSpace(lines[1]), 10, 64); err == nil {
-			size = n
-		}
-	}
-	return path, size
 }

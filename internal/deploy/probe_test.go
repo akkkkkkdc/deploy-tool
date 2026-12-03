@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -114,16 +115,19 @@ func TestJudgeNotAlive(t *testing.T) {
 func TestParseProbeOutput(t *testing.T) {
 	out := "__PID__\n" +
 		"4242\n" +
+		"__LOGS__\n" +
+		"__DT_FILE__ /home/wy/logs/app.log\n" +
+		"__DT_BODY__\n" +
+		"line1\n" +
+		"line2\n" +
+		"__DT_FILE__ /home/wy/logs/bak/old.log\n" +
+		"__DT_BODY__\n" +
+		"line3\n" +
 		"__PORTS__\n" +
 		"8080:1:200\n" +
 		"8443:0:-\n" +
 		"__HTTP__\n" +
-		"200\n" +
-		"__LOGFILE__\n" +
-		"/home/wy/app.log\n" +
-		"__LOGTAIL__\n" +
-		"line1\n" +
-		"line2\n"
+		"200\n"
 	r := parseProbeOutput(out)
 	if r.pid != 4242 {
 		t.Fatalf("进程号解析错误: %d", r.pid)
@@ -140,11 +144,26 @@ func TestParseProbeOutput(t *testing.T) {
 	if r.http != "200" {
 		t.Fatalf("健康检查段解析错误: %q", r.http)
 	}
-	if r.logFile != "/home/wy/app.log" {
+	if len(r.logs) != 2 {
+		t.Fatalf("日志段应当解析出 2 个文件，实际 %d", len(r.logs))
+	}
+	if r.logs[0].File != "/home/wy/logs/app.log" {
+		t.Fatalf("第一个日志文件解析错误: %q", r.logs[0].File)
+	}
+	if len(r.logs[0].Lines) != 2 || r.logs[0].Lines[0] != "line1" {
+		t.Fatalf("第一个日志文件内容解析错误: %+v", r.logs[0].Lines)
+	}
+	if r.logs[1].File != "/home/wy/logs/bak/old.log" {
+		t.Fatalf("第二个日志文件解析错误: %q", r.logs[1].File)
+	}
+	if len(r.logs[1].Lines) != 1 || r.logs[1].Lines[0] != "line3" {
+		t.Fatalf("第二个日志文件内容解析错误: %+v", r.logs[1].Lines)
+	}
+	if r.logFile != "/home/wy/logs/app.log" {
 		t.Fatalf("日志文件段解析错误: %q", r.logFile)
 	}
-	if len(r.logTail) != 2 {
-		t.Fatalf("日志尾部应当是 2 行，实际 %d", len(r.logTail))
+	if len(r.logTail) != 3 {
+		t.Fatalf("日志尾部应当是 3 行，实际 %d", len(r.logTail))
 	}
 	if r.listeningPort() != 8080 {
 		t.Fatalf("在监听的端口应当是 8080，实际 %d", r.listeningPort())
@@ -202,8 +221,9 @@ func TestProbeCommand(t *testing.T) {
 		"__PID__",
 		"__PORTS__",
 		"__HTTP__",
-		"__LOGFILE__",
-		"__LOGTAIL__",
+		"__LOGS__",
+		"__DT_FILE__",
+		"__DT_BODY__",
 		"industry-0.0.1-SNAPSHOT.jar",
 		"curl",
 		"actuator/health",
@@ -211,6 +231,10 @@ func TestProbeCommand(t *testing.T) {
 		"ss -lnt",
 		"netstat -lnt",
 		"/proc/[0-9]*",
+		// 日志候选必须覆盖子目录（用户的日志在 <部署目录>/logs/ 里）
+		"*/*.log",
+		"*/*/*.log",
+		"*.out",
 	} {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("探活命令缺少 %q：\n%s", want, cmd)
@@ -236,7 +260,7 @@ func TestProbeCommandNoURL(t *testing.T) {
 	}
 }
 
-// TestProbeCommandLogFileAbsolute 配了绝对路径的日志文件时直接用它。
+// TestProbeCommandLogFileAbsolute 配了绝对路径的日志文件时，它也要进候选列表。
 func TestProbeCommandLogFileAbsolute(t *testing.T) {
 	cmd := probeCommand(ProbeOptions{
 		Dir:     "/home/wy/testA",
@@ -246,9 +270,9 @@ func TestProbeCommandLogFileAbsolute(t *testing.T) {
 	if !strings.Contains(cmd, "/var/log/app/startup.log") {
 		t.Fatalf("应当使用指定的日志文件：\n%s", cmd)
 	}
-	// 指定了日志文件就直接用它，不再走「自动找最新 .log」那条分支。
-	if !strings.Contains(cmd, "_logfile='/var/log/app/startup.log'") {
-		t.Fatalf("应当把日志文件直接填进命令：\n%s", cmd)
+	// 自动扫描的候选一个都不能少 —— 用户的日志在子目录里。
+	if !strings.Contains(cmd, "*.log") || !strings.Contains(cmd, "*/*.log") {
+		t.Fatalf("自动扫描的候选日志不能因为指定了文件就丢掉：\n%s", cmd)
 	}
 }
 
@@ -276,20 +300,79 @@ func TestProbeCommandUserPort(t *testing.T) {
 	}
 }
 
-// TestProbeCommandLogOffset 日志偏移量要写进命令，
+// TestParseProbeOutputRealScript 这段输出是**在 Git Bash 里真跑探活脚本**得到的
+// （模拟远端：部署目录下有 logs/app.log、logs/new.log、logs/quiet.log、logs/bak/ 归档）。
+//
+// 固化成测试，防止以后改脚本格式时把「只贴本次新增内容」这个特性改坏。
+func TestParseProbeOutputRealScript(t *testing.T) {
+	out := `__PID__
+
+__LOGS__
+__DT_FILE__ /home/wy/app/logs/app.log
+__DT_BODY__
+2026-12-03 10:10:00 ERROR [main] o.s.b.SpringApplication  : APPLICATION FAILED TO START
+Caused by: java.lang.IllegalStateException: bean init failed
+__DT_FILE__ /home/wy/app/logs/new.log
+__DT_BODY__
+2026-12-03 10:00:07 ERROR ... brand new file content
+__PORTS__
+9500:0:000
+__HTTP__
+-
+`
+	r := parseProbeOutput(out)
+	if len(r.logs) != 2 {
+		t.Fatalf("应当解析出 2 个日志文件，实际 %d", len(r.logs))
+	}
+	if r.logs[0].File != "/home/wy/app/logs/app.log" {
+		t.Fatalf("第一个日志文件不对: %q", r.logs[0].File)
+	}
+	if len(r.logs[0].Lines) != 2 {
+		t.Fatalf("第一个日志文件应当是 2 行，实际 %d", len(r.logs[0].Lines))
+	}
+	// 失败特征必须能在新内容里认出来 —— 这是展示失败日志的价值所在。
+	if hit := findFailureHint(r.logTail); !strings.Contains(hit, "APPLICATION FAILED TO START") {
+		t.Fatalf("应当认出启动失败特征，实际 %q", hit)
+	}
+	// 日志里自报的端口（Tomcat started on port 9500）已经被 shell 提取成候选端口了。
+	if r.listeningPort() != 0 {
+		t.Fatalf("端口没在监听时不该有就绪端口，实际 %d", r.listeningPort())
+	}
+	if len(r.ports) != 1 || r.ports[0].Port != 9500 {
+		t.Fatalf("候选端口解析错误: %+v", r.ports)
+	}
+}
+
+// TestProbeCommandLogOffset 日志快照要写进命令，
 // 这样只读本次启动新写出来的内容，不会被上一轮的旧日志骗了。
 func TestProbeCommandLogOffset(t *testing.T) {
 	cmd := probeCommand(ProbeOptions{
 		Dir:     "/home/wy/testA",
 		JarName: "a.jar",
-		LogPath: "/home/wy/testA/nohup.out",
-		LogSize: 4096,
+		LogSnap: LogSnapshot{
+			Files:     map[string]int64{"/home/wy/testA/logs/app.log": 4096},
+			StartUnix: 1765000000,
+		},
 	})
-	if !strings.Contains(cmd, "_off=4096") {
-		t.Fatalf("日志偏移量应当写进命令：\n%s", cmd)
+	if !strings.Contains(cmd, "/home/wy/testA/logs/app.log|4096") {
+		t.Fatalf("日志快照（路径|大小）应当写进命令：\n%s", cmd)
 	}
-	if !strings.Contains(cmd, "/home/wy/testA/nohup.out") {
-		t.Fatalf("启动前的日志路径应当写进命令：\n%s", cmd)
+	if !strings.Contains(cmd, "1765000000") {
+		t.Fatalf("快照时刻应当写进命令：\n%s", cmd)
+	}
+	// 没快照时也不能把变量写坏。
+	cmd2 := probeCommand(ProbeOptions{Dir: "/home/wy/testA", JarName: "a.jar"})
+	if !strings.Contains(cmd2, "_snap=''") {
+		t.Fatalf("没有快照时快照变量应当是空串：\n%s", cmd2)
+	}
+}
+
+// TestProbeCommandLogOffsetLookup 快照的查找方式必须是"整行前缀匹配"，
+// 否则 /home/app/log 和 /home/app/log2 这种会互相串。
+func TestProbeCommandLogOffsetLookup(t *testing.T) {
+	cmd := probeCommand(ProbeOptions{Dir: "/home/wy/testA", JarName: "a.jar"})
+	if !strings.Contains(cmd, `index($0, p "|") == 1`) {
+		t.Fatalf("快照查找应当按整行前缀匹配：\n%s", cmd)
 	}
 }
 
@@ -344,6 +427,82 @@ func TestProbeCommandMatchesByCwd(t *testing.T) {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("探活命令缺少 %q：\n%s", want, cmd)
 		}
+	}
+}
+
+// TestShowProbeLogs 探活失败时，部署日志区里要按文件贴出**本次新增**的日志。
+//
+// 这段逻辑 UI 测不到（UIA 里没有远端服务器），只能靠单测盯着。
+func TestShowProbeLogs(t *testing.T) {
+	var lines []string
+	lg := func(level, text string) { lines = append(lines, level+" "+text) }
+	pr := ProbeResult{
+		Logs: []ProbeLogFile{
+			{File: "/home/wy/app/logs/app.log", Lines: []string{"line1", "APPLICATION FAILED TO START"}},
+			{File: "/home/wy/app/logs/new.log", Lines: []string{"new1"}},
+		},
+	}
+	showProbeLogs(lg, pr, "/home/wy/app")
+	joined := strings.Join(lines, "\n")
+
+	// 文件名显示成相对部署目录的路径，用户看着短。
+	for _, want := range []string{"logs/app.log", "logs/new.log"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("输出里应当带上日志文件 %q：\n%s", want, joined)
+		}
+	}
+	// 内容要贴出来。
+	if !strings.Contains(joined, "APPLICATION FAILED TO START") {
+		t.Fatalf("日志内容要贴进部署日志区：\n%s", joined)
+	}
+	// 每个文件的新增行数要说清楚。
+	if !strings.Contains(joined, "新增 2 行") || !strings.Contains(joined, "新增 1 行") {
+		t.Fatalf("应当说明每个文件新增了多少行：\n%s", joined)
+	}
+}
+
+// TestShowProbeLogsNoLogs 一个日志都没找到时不能静默，要说明扫了哪儿。
+func TestShowProbeLogsNoLogs(t *testing.T) {
+	var lines []string
+	lg := func(level, text string) { lines = append(lines, level+" "+text) }
+	showProbeLogs(lg, ProbeResult{}, "/home/wy/app")
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "没有在远端找到") {
+		t.Fatalf("没有日志时要给说明：\n%s", joined)
+	}
+	if !strings.Contains(joined, "/home/wy/app") {
+		t.Fatalf("说明里要带上扫过的目录：\n%s", joined)
+	}
+	// 用户的启动脚本经常把输出扔进 /dev/null —— 得告诉他怎么改。
+	if !strings.Contains(joined, "/dev/null") {
+		t.Fatalf("要提醒用户启动脚本重定向到 /dev/null 的问题：\n%s", joined)
+	}
+}
+
+// TestShowProbeLogsTruncate 行数太多时只显示最后一段，并说清楚被截了。
+func TestShowProbeLogsTruncate(t *testing.T) {
+	var lines []string
+	lg := func(level, text string) { lines = append(lines, level+" "+text) }
+	all := make([]string, 0, 200)
+	for i := 0; i < 200; i++ {
+		all = append(all, "line"+strconv.Itoa(i))
+	}
+	pr := ProbeResult{Logs: []ProbeLogFile{{File: "/home/wy/app/logs/app.log", Lines: all}}}
+	showProbeLogs(lg, pr, "/home/wy/app")
+	joined := strings.Join(lines, "\n")
+
+	if !strings.Contains(joined, "只显示最后 80 行") {
+		t.Fatalf("截断了要说清楚：\n%s", joined)
+	}
+	if strings.Contains(joined, "err   line0\n") {
+		t.Fatalf("最早的日志不该再显示：\n%s", joined)
+	}
+	if !strings.Contains(joined, "err   line199") {
+		t.Fatalf("最新的日志必须显示：\n%s", joined)
+	}
+	// 显示的行数就是 80（第一行是文件头，不算日志行）。
+	if got := strings.Count(joined, "\nerr   line"); got != 80 {
+		t.Fatalf("应当只显示 80 行日志，实际 %d", got)
 	}
 }
 

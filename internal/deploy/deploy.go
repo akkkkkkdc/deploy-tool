@@ -308,14 +308,21 @@ func Run(ctx context.Context, opt Options) Result {
 	fullCmd := fmt.Sprintf("bash -lc %s", shQuote(scriptCmd))
 	logf("cmd", "  $ %s", scriptCmd)
 
-	// 启动之前先记住日志文件的样子（路径 + 当前大小）。
+	// 启动之前先记一份远端日志的快照（每个候选文件当时的大小 + 当时的时间）。
 	// 探活时据此只读本次启动新写出来的内容 ——
 	// 用户脚本用 >> 追加日志时，上一轮的 "Started X in 12 seconds"
 	// 还留在文件里，不做偏移就会把旧内容当成本次启动成功的证据。
-	var logPath string
-	var logSize int64
+	//
+	// 用户的日志通常在部署目录的子目录里（<部署目录>/logs/），
+	// 所以快照扫的是部署目录往下 0~2 层。
+	var logSnap LogSnapshot
 	if app.ProbeEnabled {
-		logPath, logSize = resolveRemoteLog(conn, scriptDir, app.ProbeLog)
+		logSnap = SnapshotRemoteLogs(conn, scriptDir, app.ProbeLog)
+		if logSnap.OK {
+			logf("info", "  已记录 %d 个远端日志文件的快照（探活时只提取本次新增的内容）", len(logSnap.Files))
+		} else {
+			logf("warn", "  未能记录远端日志快照，失败时展示的日志可能混着上一轮的内容")
+		}
 	}
 
 	runErr := conn.RunStream(fullCmd, func(line string) {
@@ -350,18 +357,12 @@ func Run(ctx context.Context, opt Options) Result {
 		JarName: jarBase,
 		URL:     app.ProbeURL,
 		LogFile: app.ProbeLog,
-		LogPath: logPath,
-		LogSize: logSize,
+		LogSnap: logSnap,
 		Port:    app.ProbePort,
 		Log:     log,
 	})
 	if !pr.Alive {
-		if len(pr.LogTail) > 0 {
-			logf("err", "远端启动日志（最后 %d 行）：", len(pr.LogTail))
-			for _, l := range pr.LogTail {
-				logf("err", "  %s", l)
-			}
-		}
+		showProbeLogs(log, pr, scriptDir)
 		return fail(log, progress, PhaseProbe,
 			"应用在 %d 次探活后仍未启动：%s（间隔 %s，最长等待约 %s）",
 			pr.Attempts, pr.Reason, DefaultProbeInterval,
@@ -383,6 +384,42 @@ func fail(log Logger, progress Progress, phase, format string, a ...any) Result 
 	log("err", msg)
 	progress(100, PhaseFailed)
 	return Result{OK: false, Err: msg, Phase: phase}
+}
+
+// showProbeLogs 把**本次部署新写出来的**日志贴到部署日志区。
+//
+// 关键是"本次"：用户在远端用 >> 追加日志，日志文件里还留着上一轮的内容。
+// 直接把整个文件贴出来，用户根本分不清哪几行是这次的问题 ——
+// 所以这里只贴快照之后新增的部分，并按文件分开标注。
+func showProbeLogs(log Logger, pr ProbeResult, dir string) {
+	if len(pr.Logs) == 0 {
+		log("err", "  没有在远端找到本次部署写出来的日志")
+		log("err", fmt.Sprintf("  （已扫描部署目录 %s 及其下 0~2 层的 *.log / *.out）", dir))
+		log("err", "  如果你的启动脚本把输出重定向到了 /dev/null，这里就拿不到内容 ——")
+		log("err", "  把脚本里的 `>/dev/null 2>&1` 改成 `> logs/<名字>.log 2>&1` 就能在这里看到了")
+		return
+	}
+	const maxShow = probeLogShow
+	for _, lf := range pr.Logs {
+		name := strings.TrimPrefix(lf.File, strings.TrimSuffix(dir, "/")+"/")
+		if name == lf.File {
+			name = lf.File
+		}
+		shown := lf.Lines
+		dropped := 0
+		if len(shown) > maxShow {
+			dropped = len(shown) - maxShow
+			shown = shown[len(shown)-maxShow:]
+		}
+		if dropped > 0 {
+			log("err", fmt.Sprintf("本次部署日志（%s，新增 %d 行，只显示最后 %d 行）：", name, len(lf.Lines), maxShow))
+		} else {
+			log("err", fmt.Sprintf("本次部署日志（%s，新增 %d 行）：", name, len(lf.Lines)))
+		}
+		for _, l := range shown {
+			log("err", "  "+l)
+		}
+	}
 }
 
 func cancelled(log Logger, progress Progress, phase string) Result {

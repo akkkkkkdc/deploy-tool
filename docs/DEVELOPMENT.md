@@ -624,6 +624,241 @@ TestWaitingForHint               没就绪时说清在等哪个端口
 
 ---
 
+## v2.9.2 变更（探活失败时直接摆出「本次」的日志）
+
+### ① 用户要的是什么
+
+原话：
+
+> 程序的日志文件夹一般在同级目录的子里，我想要的效果是当探活失败时候能在部署日志区域
+> 呈现本次失败日志（注意，如果能读取的话，最好是读取本次部署日志而不是把log文件所有信息
+> 贴给我，其实就是对比部署时间，把之后产生的贴过来）
+
+拆成三件事：
+
+1. 日志在**子目录**里（`<部署目录>/logs/`，还有 `logs/bak/` 归档）—— 不能只扫根目录
+2. 探活失败时，**部署日志区**里要能直接看到，不用自己 ssh 上去翻
+3. 只贴**本次部署新增的**内容，不是整个日志文件
+
+第 3 点是关键：用户的脚本用 `>>` 追加日志，日志文件里还躺着上一轮的内容。
+直接把整个文件贴出来，用户根本分不清哪几行是这次的问题。
+
+### ② 做法：部署前先拍快照，探活时只取增量
+
+`internal/deploy/logsnap.go`（新文件）：
+
+- 启动脚本执行**之前**，跑一条远端命令，记下每个候选日志文件**当时的大小**
+  和**当时的时间**（`date +%s`）
+- 候选文件 = 部署目录往下 0~2 层的 `*.log` / `*.out`
+  （`*.log`、`*/*.log`、`*/*/*.log` …… 通配符不用 `find -maxdepth`，
+  后者是 GNU 扩展，BusyBox 上没有）
+- 快照里存的是**绝对路径 → 字节数**，序列化成 `路径|大小` 的多行文本塞进探活命令
+
+探活时对每个候选文件算一次偏移：
+
+| 情况 | 判定 | 取哪一段 |
+|---|---|---|
+| 快照里有，当前更大 | 这次追加过 | 从**快照大小**往后取 ← 主力场景 |
+| 快照里有，当前更小 | 被 `>` 截断或轮转了 | 整份都算新的（要看修改时间） |
+| 快照里有，一模一样 | 没动过 | **不报** |
+| 快照里没有（本次新建） | 新文件 | 整份都算新的（要看修改时间） |
+| 快照里没有，修改时间很老 | 上一轮的遗留 / 轮转出来的归档 | **不报** |
+
+最后一条是关键：`mv logs/app.log logs/bak/app-2026-12-03.log` 会**保留 mtime**，
+所以轮转出来的归档文件 mtime 还是老的 → 靠修改时间就能把它跟本次新增的文件分开。
+
+快照整个失败（SSH 断了）时降级成「10 分钟内改过的文件」，并在界面上提示
+「未能记录远端日志快照，展示的日志可能混着上一轮的内容」。
+
+### ③ 脚本长什么样
+
+日志段从原来「挑一个最新的 `.log`」改成扫全部候选：
+
+```sh
+_snap='<路径|大小 的多行文本>'
+_start=1765000000          # 快照时刻
+_done=""                   # 已经处理过的绝对路径（去重）
+
+for _f in *.log *.out */*.log */*.out */*/*.log */*/*.out ''; do
+  [ -f "$_f" ] || continue
+  case "$_f" in /*) _abs="$_f" ;; *) _abs="$_dir/$_f" ;; esac
+  case " $_done " in *" $_abs "*) continue ;; esac
+  _done="$_done $_abs"
+
+  _cur=$(wc -c < "$_abs" 2>/dev/null | tr -d ' ')
+  # 从快照里查这个文件当时多大（整行前缀匹配，防止 /a/log 和 /a/log2 互串）
+  _old=$(printf '%s\n' "$_snap" | awk -v p="$_abs" \
+         'index($0, p "|") == 1 { print substr($0, length(p) + 2); exit }')
+  ...
+  _body=$(tail -c +$((_off + 1)) "$_abs" | tail -c 131072 | tr -d '\000' | tail -n 300)
+  echo "__DT_FILE__ $_abs"
+  echo '__DT_BODY__'
+  printf '%s\n' "$_body"
+done
+```
+
+几个细节：
+
+- **查找快照用 awk 的整行前缀匹配**（`index($0, p "|") == 1`），
+  不用 `grep -F "$abs|"` —— 后者会匹配到路径**结尾相同**的另一个文件
+- **`tail -c 131072`** 给传输量封顶，防止日志是几 MB 时把 SSH 通道塞满
+- **`tr -d '\000'`** 去掉 NUL 字节，否则 `$(...)` 命令替换会往 stderr 打
+  "ignored null byte" 警告，污染解析
+- **候选列表里的空串**：用户没指定日志文件时是 `''`，
+  `[ -f "" ]` 为假直接跳过，不用单独分支
+- **`*.out` 已经能匹配 `nohup.out`**，所以模式列表里不再单独列 `nohup.out`
+  —— 列了同一个文件会出现两次（快照阶段还会白白记两条）
+
+### ④ 输出格式变了
+
+原来：
+
+```
+__LOGFILE__
+/home/wy/app.log
+__LOGTAIL__
+<行>
+<行>
+```
+
+现在一个日志文件一段：
+
+```
+__LOGS__
+__DT_FILE__ /home/wy/app/logs/app.log
+__DT_BODY__
+<行>
+__DT_FILE__ /home/wy/app/logs/new.log
+__DT_BODY__
+<行>
+```
+
+Go 侧 `parseProbeOutput` 改成按 `__DT_FILE__` 切段，
+`ProbeResult` 多一个 `Logs []ProbeLogFile`（按文件分开），
+`LogTail` 保留（所有文件拼起来，判定启动成功 / 失败特征都用它）。
+
+界面上的展示（`deploy.go` 的 `showProbeLogs`）按文件分段：
+
+```
+本次部署日志（logs/app.log，新增 3 行）：
+2026-12-03 10:00:06 ERROR ... APPLICATION FAILED TO START
+Caused by: java.lang.IllegalStateException: bean init failed
+```
+
+每个文件最多显示最后 80 行（超了会说清楚「只显示最后 80 行」）。
+
+### ⑤ 一个绕不过去的现实：用户的脚本把输出扔进了 /dev/null
+
+用户的 `uu-industry.sh` 原文：
+
+```sh
+nohup java -jar $APP_NAME ... >/dev/null 2>&1 &
+```
+
+输出直接丢了 —— 远端**根本没有日志文件**。这种情况下无论怎么实现，
+都贴不出「本次失败日志」。
+
+所以在「一条都没找到」的时候，界面直接告诉用户怎么改：
+
+```
+没有在远端找到本次部署写出来的日志
+（已扫描部署目录 /home/wy/app 及其下 0~2 层的 *.log / *.out）
+如果你的启动脚本把输出重定向到了 /dev/null，这里就拿不到内容 ——
+把脚本里的 `>/dev/null 2>&1` 改成 `> logs/<名字>.log 2>&1` 就能在这里看到了
+```
+
+### ⑥ 踩到的两个坑
+
+**坑一：路径的斜杠方向。** 快照的键如果带反斜杠、而远端脚本拼出来的是正斜杠，
+`awk` 就查不到 → 偏移量退化成 0 → 整个文件都被当成新内容贴出来。
+现在 `LogSnapshot` 统一把键规整成正斜杠（`norm()`）。
+
+**坑二：`path.Join` 不能用。** 它会把 `./logs/app.log` 规整成 `logs/app.log`，
+跟远端脚本的字符串拼接（`$_dir/$_f`）对不上。两边必须用同一种拼法
+（`remoteAbsPath`）。
+
+这两个都是**真跑一遍才发现**的 —— Go 单测全绿也照样错。
+
+### ⑦ 这一轮的验证
+
+**探活脚本用 Git Bash 实跑**（模拟远端目录：
+
+```
+app/
+  nohup.out              上一轮的（本次追加了一行）
+  logs/app.log           上一轮有 2 行（含 "Started App in 11.2 seconds"）
+  logs/quiet.log         本次完全没动
+  logs/new.log           本次新建
+  logs/bak/app-2026-12-02.log   归档，mtime 30 小时前
+  logs/bak/app-2026-12-03.log   本次轮转出来的归档（mv 保留了老 mtime）
+```
+
+先跑快照脚本记下大小，再改文件，再跑探活脚本）：
+
+```
+$ bash -n probe.sh && bash -n snap.sh      # 语法检查通过
+$ bash snap.sh
+__TS__ 1796282547
+13	.../app/nohup.out
+175	.../app/logs/app.log
+21	.../app/logs/quiet.log
+21	.../app/logs/bak/app-2026-12-02.log
+
+$ bash probe.sh
+__PID__
+
+__LOGS__
+__DT_FILE__ .../app/logs/app.log
+__DT_BODY__
+2026-12-03 10:00:00 INFO  [main] o.s.b.SpringApplication  : Starting App using Java 17
+2026-12-03 10:00:05 INFO  [main] o.s.b.w.e.t.TomcatWebServer  : Tomcat started on port(s): 9500 (http)
+2026-12-03 10:00:06 ERROR [main] o.s.b.SpringApplication  : APPLICATION FAILED TO START
+__DT_FILE__ .../app/logs/new.log
+__DT_BODY__
+2026-12-03 10:00:07 ERROR ... brand new file content
+__PORTS__
+9500:0:000
+__HTTP__
+-
+```
+
+| 场景 | 期望 | 结果 |
+|---|---|---|
+| `logs/app.log`（追加过） | 只贴**新增的 3 行**，旧的 "Started App in 11.2 seconds" **不出现** | ✅ |
+| `logs/new.log`（本次新建） | 整份贴出 | ✅ |
+| `logs/quiet.log`（没动） | 不报 | ✅ |
+| `logs/bak/app-2026-12-02.log`（老归档） | 不报 | ✅ |
+| `logs/bak/app-2026-12-03.log`（本次轮转出来的归档） | **不报**（mtime 老） | ✅ |
+| `nohup.out`（追加过） | 只贴新增那一行，且**只出现一次** | ✅ |
+| 日志里 `Tomcat started on port(s): 9500` | 端口被提取成候选（`9500:0:000`） | ✅ |
+| 日志被 `>` 截断重写（大小变小） | 整份作为新内容贴出 | ✅ |
+| 快照为空 + 快照时刻为 0（完全降级） | 不崩，按修改时间兜底 | ✅ |
+
+**Go 单测**（新增 `internal/deploy/logsnap_test.go`）：
+
+```
+TestNormalizeRemoteDir             远端目录规整（含反斜杠、根目录、空串）
+TestRemoteAbsPath                  绝对路径拼法（不用 path.Join）
+TestLogSnapshotShell               快照序列化成「路径|大小」
+TestParseProbeOutputRealScript     用**真跑 bash 的真实输出**做解析断言
+TestShowProbeLogs                  失败时按文件贴出本次日志
+TestShowProbeLogsNoLogs            一条都没找到时的提示（含 /dev/null 提醒）
+TestShowProbeLogsTruncate          超过 80 行只显示最后一段并说清楚
+TestDumpProbeCommand               把脚本导出到文件（供真机实跑）
+```
+
+**UIA 回归**（最终产物 `build/bin/DeployTool.exe`）：**164/164**
+
+顺带修掉一个**测试脚本的竞态**（不是产品问题）：`uia_v26.ps1` 断言「探活开关切到 ON 后弹了 toast」，
+原来是「点击 → 固定 sleep 1.5 秒 → 单次查找」。但 toast 是**后端调用返回后**才渲染的，
+固定 sleep + 单次查找必然有概率扑空 —— 这一轮跑出过一次 19/20，
+单独连跑 3 次又是 20/20 ×3（确认是竞态，不是回归）。
+
+改成在 toast 生命周期内轮询（`Find-NameLike $toast $null 3000`，每 400ms 一次），
+去掉固定 sleep。
+
+---
+
 ## 为什么重写
 
 原版最大的问题是「双击 exe 打开太慢」。逐项拆开看，慢在四处，且都 PyQt6/PyInstaller 本身无关：
