@@ -21,7 +21,6 @@ var (
 	procGetThreadDesktop = user32.NewProc("GetThreadDesktop")
 	procDefWindowProcW   = user32.NewProc("DefWindowProcW")
 	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
-	procPeekMessage    = user32.NewProc("PeekMessageW")
 	procGetModuleHandle  = syscall.NewLazyDLL("kernel32.dll").NewProc("GetModuleHandleW")
 )
 
@@ -67,9 +66,8 @@ func TestNotifyOnRealWindow(t *testing.T) {
 	defer runtime.UnlockOSThread()
 
 	orig, _, _ := procGetThreadDesktop.Call()
-	if orig != 0 {
-		defer procCloseDesktop.Call(orig)
-	}
+	// 注意：GetThreadDesktop 返回的句柄**不是我们拥有的**，不能 CloseDesktop
+	// （MSDN 明确说了），关掉之后句柄就失效了。
 
 	deskName := fmt.Sprintf("wintask_test_%d", os.Getpid())
 	deskPtr, err := syscall.UTF16PtrFromString(deskName)
@@ -80,6 +78,8 @@ func TestNotifyOnRealWindow(t *testing.T) {
 	if desk == 0 {
 		t.Fatalf("CreateDesktopW 失败: %v", err)
 	}
+	// 注销顺序（LIFO）：先切回原桌面，再关掉私有桌面 —— 反过来会把
+	// 线程留在一个已经被销毁的桌面上。
 	defer procCloseDesktop.Call(desk)
 
 	if ok, _, e := procSetThreadDesktop.Call(desk); ok == 0 {

@@ -63,10 +63,24 @@ jobs:
         run: wails build -o DeployTool
 
       - name: Run Go tests
+        shell: pwsh
         # 必须在 build 之后跑：main.go 用 //go:embed frontend/dist，
         # 而 frontend/dist 被 .gitignore 排除，干净 clone 里没有它，
         # 直接 go test ./... 会报 "pattern all:frontend/dist: no matching files found"
-        run: go test ./...
+        #
+        # 失败时把关键行做成 ::error 注释 —— 在提交页 / PR 页能直接看到
+        # 是哪条用例挂了，不用去翻完整日志（普通权限下日志是 403）。
+        run: |
+          $out = & go test ./... 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Output $out
+          if ($code -ne 0) {
+            $out -split "`r?`n" |
+              Select-String -Pattern '--- FAIL|^\s*FAIL|panic:|\.go:[0-9]+:' |
+              Select-Object -First 40 |
+              ForEach-Object { "::error title=go test failed::$($_.Line.Trim())" }
+            exit $code
+          }
 
       - name: Rename artifact
         shell: pwsh
