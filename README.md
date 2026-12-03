@@ -1,20 +1,14 @@
 # 一键部署工具
 
-Java 微服务一键部署工具：本地 Maven 打包 → 上传到服务器 → 执行启动脚本 → 等应用真正起来。
+[![⬇ 下载 DeployTool.exe（Windows x64）](https://img.shields.io/badge/%E2%AC%87%20%E4%B8%8B%E8%BD%BD%20DeployTool.exe-2EC46B?style=for-the-badge&logo=github&logoColor=white)](https://github.com/akkkkkkdc/deploy-tool/releases/latest/download/DeployTool.exe)
 
-Go + Wails v2 写的 Windows 桌面程序，单文件 exe，双击即用。
+**Windows 10 / 11 x64 · 单文件 exe 约 15 MB · 双击即用 · 不用装任何运行时**
+
+Java 微服务一键部署工具：本地 Maven 打包 → 上传到服务器 → 执行启动脚本 → **等应用真的起来**。
 
 ![主界面](docs/screenshots/00-main.png)
 
-## 下载
-
-**[⬇ 下载 DeployTool.exe](https://github.com/akkkkkkdc/deploy-tool/releases/latest/download/DeployTool.exe)**
-
-Windows 10 / 11 x64 · 单文件约 15 MB · 解压即用
-
-- 不用装任何运行时（WebView2 系统自带）
-- 数据全部存在本机，不上传到任何地方
-- [Releases 页面（历史版本）](https://github.com/akkkkkkdc/deploy-tool/releases)
+---
 
 ## 功能
 
@@ -23,10 +17,11 @@ Windows 10 / 11 x64 · 单文件约 15 MB · 解压即用
 选中应用点一下「部署」，自动走完：
 
 ```
-Maven 打包 → 定位 Jar → SFTP 上传 → 写部署记录 → 校验远端文件 → 执行启动脚本
+Maven 打包 → 定位 Jar → SFTP 上传 → 写部署记录 → 校验远端文件 → 执行启动脚本 → 探活
 ```
 
 每一步都有实时日志，步骤条实时显示进度，失败时直接标红在哪一步。
+部署过程中可以随时取消。
 
 ### 启动探活 —— 等应用真的起来
 
@@ -147,7 +142,9 @@ Caused by: java.lang.IllegalStateException: bean init failed
 - 部署可随时取消
 - 部署日志可一键复制
 
-## 使用
+---
+
+## 快速开始
 
 1. **设置** → 填 JDK、Maven、本地仓库路径
    （留空就用系统 PATH 里的 `java` / `mvn`，也行）
@@ -159,11 +156,14 @@ Caused by: java.lang.IllegalStateException: bean init failed
    - 要自己控制就点顶栏「脚本模板」拿一份参考
 4. 选中应用 → 点右上角「部署」
 
+---
+
 ## 说明
 
-- 数据存在 `%APPDATA%\deploy-tool\data\deploy_tool.db`（SQLite），完全本地
+- 数据存在 `%APPDATA%\deploy-tool\data\deploy_tool.db`（SQLite），完全本地，不上传到任何地方
 - 服务器密码用 Windows DPAPI 加密，换机器 / 换 Windows 账号就解不开了
 - 私有仓库账号目前是明文存的，用不到就别填
+- 旧版本历史见 [Releases 页面](https://github.com/akkkkkkdc/deploy-tool/releases)
 
 ## 从源码构建
 
