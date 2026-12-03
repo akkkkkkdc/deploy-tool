@@ -363,13 +363,22 @@ go mod tidy
 # 前端
 cd frontend && npm install
 
-# 打包单文件 exe（输出 build/bin/DeployTool.exe，含图标与版本信息）
-wails build -clean
+# 打包单文件 exe（含图标与版本信息）
+wails build -o DeployTool
+# 产物在 build/bin/DeployTool（没有扩展名），改名成 DeployTool.exe 即可
 ```
 
-> **Go 版本注意**：Wails CLI v2.10.2 的 `x/tools` 与 Go 1.27 不兼容
-> （报 `internal error: package "encoding/base64" without types`）。
-> 用 **Go 1.25** 跑 `wails build` 可正常出包。
+三个必须注意的点：
+
+1. **不要加 `-clean`**。它会先删掉整个 `build/bin`，如果那里面有正在运行的
+   exe，会被系统锁住，删不掉就直接构建失败。
+2. **`go test ./...` 必须放在 `wails build` 之后**。`main.go` 用
+   `//go:embed frontend/dist`，而 `frontend/dist` 被 `.gitignore` 排除 ——
+   干净 clone 里根本没有它，直接跑 `go test ./...` 会编译失败：
+   `pattern all:frontend/dist: no matching files found`。
+3. **Go 版本**：Wails CLI v2.10.2 的 `x/tools` 与 Go 1.27 不兼容
+   （报 `internal error: package "encoding/base64" without types`）。
+   用 **Go 1.25** 跑 `wails build` 可正常出包。
 >
 > 如果只用 Go 1.27，可以绕开 CLI 直接编译（**产物没有图标资源**）：
 >
@@ -380,6 +389,15 @@ wails build -clean
 > `-tags "desktop,production"` 和 `-H windowsgui` **都不能省**：缺标签会弹
 > "Wails applications will not build without the correct build tags" 错误框，
 > 缺 `windowsgui` 会变成控制台程序。
+
+### 持续集成
+
+`.github/workflows/build.yml`：`windows-latest` + Go 1.25 + Node 20，
+执行 `wails build` 出单文件 exe，改名后作为 artifact 上传。
+触发条件：`push` / `pull_request` 到 `main`，以及手动 `workflow_dispatch`。
+
+> 旧版 PyQt6 的 `.github/workflows/build.yml`（PyInstaller 打包 + 自动发 Release）
+> 随旧代码归档到了 `legacy/`，它对 v2 已经不适用了。
 
 开发模式（带热更新）：
 
