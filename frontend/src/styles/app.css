@@ -45,13 +45,13 @@ textarea {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2b3441;
+  background: #39434f;
   border-radius: 6px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3a4553;
+  background: #4a5766;
   background-clip: content-box;
   border: 2px solid transparent;
 }
@@ -314,7 +314,8 @@ textarea {
   border-radius: var(--r);
   background: transparent;
   cursor: pointer;
-  color: var(--text-2);
+  /* 分组是树的一级容器，文字比它里面的服务器更亮一点 */
+  color: var(--text);
   font-size: var(--fs-base);
   font-weight: 600;
   text-align: left;
@@ -368,7 +369,9 @@ textarea {
   width: 100%;
   padding: 7px 8px;
   margin: 2px 0;
-  border: none;
+  /* 常态就留 1px 透明边框占位：选中时换成实心边框，
+     整行高度不会跳动。 */
+  border: 1px solid transparent;
   background: transparent;
   border-radius: var(--r-sm);
   color: var(--text-2);
@@ -376,7 +379,8 @@ textarea {
   text-align: left;
   cursor: pointer;
   position: relative;
-  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease),
+    border-color var(--fast) var(--ease);
 }
 
 .node:hover {
@@ -384,21 +388,13 @@ textarea {
   color: var(--text);
 }
 
+/* 选中态：整圈描边 + 一层染色。
+   之前用的是左侧 2px 竖条 —— 深底上几乎看不见，
+   而且单侧条形只表达"位置"不表达"状态"。 */
 .node.selected {
-  background: var(--accent-soft);
+  background: rgba(76, 141, 255, 0.17);
+  border-color: var(--accent-line);
   color: var(--text);
-}
-
-/* 选中标记走 ::after，把 ::before 留给树形导轨用 */
-.node.selected::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 6px;
-  bottom: 6px;
-  width: 2px;
-  border-radius: 0 2px 2px 0;
-  background: var(--accent);
 }
 
 .node .chev {
@@ -478,10 +474,11 @@ textarea {
   border-left: none;
 }
 
-/* 服务器行：比应用更重，字号更大 */
+/* 服务器行：比应用更重 —— 亮色文字 + 更粗字重 + 更大字号。
+   这一行是用户真正要操作的东西（对它部署、编辑），必须一眼看到。 */
 .node-server {
-  font-weight: 500;
-  color: var(--text-2);
+  font-weight: 600;
+  color: var(--text);
 }
 
 .node-server .node-label {
@@ -518,21 +515,23 @@ textarea {
   background: var(--border);
 }
 
-/* 应用行：更小、更淡，视觉上从属于服务器 */
+/* 应用行：仍然从属于服务器（更小一号），但**不能淡到看不清**。
+   文字用 --text-2（约 8.6:1），字重 500 —— 之前是 --text-3 + 400，
+   在深底上几乎融进背景。 */
 .node-app {
   padding: 5px 8px;
   font-size: var(--fs-sm);
-  font-weight: 400;
-  color: var(--text-3);
+  font-weight: 500;
+  color: var(--text-2);
 }
 
 .node-app:hover {
-  color: var(--text-2);
+  color: var(--text);
 }
 
 .node-app .node-icon {
   color: var(--ok);
-  opacity: 0.82;
+  opacity: 0.92;
 }
 
 .node-app.selected {
@@ -685,7 +684,8 @@ mark.hit {
   font-size: var(--fs-xs);
   font-weight: 600;
   letter-spacing: 0.5px;
-  color: var(--text-3);
+  /* 小节标题只有 11px + 全大写，再暗就找不到了 */
+  color: var(--text-2);
   text-transform: uppercase;
   margin: 0 0 8px;
 }
@@ -964,7 +964,8 @@ mark.hit {
   font-size: var(--fs-sm);
   line-height: 1.65;
   user-select: text;
-  background: #0b0e14;
+  /* 比页面底色再深一档，保留"终端"的味道，但不至于黑成一个洞 */
+  background: #0d1219;
 }
 
 .log-row {
@@ -981,7 +982,8 @@ mark.hit {
 
 .log-ts {
   flex: 0 0 auto;
-  color: #4b5563;
+  /* 时间戳是辅助信息，但不能暗到读不出来（原来 #4b5563 ≈ 2.6:1） */
+  color: #7d8a9a;
   font-variant-numeric: tabular-nums;
   user-select: none;
 }
@@ -992,10 +994,10 @@ mark.hit {
 }
 
 .log-info .log-text {
-  color: #c3ccd8;
+  color: #d2dae5;
 }
 .log-cmd .log-text {
-  color: #7f8b9c;
+  color: #9aa6b5;
 }
 .log-ok .log-text {
   color: #56d364;
@@ -1010,7 +1012,7 @@ mark.hit {
 .log-empty {
   padding: 40px 14px;
   text-align: center;
-  color: #4b5563;
+  color: #7d8a9a;
   font-family: var(--font);
   font-size: var(--fs-sm);
   line-height: 1.9;
@@ -1046,7 +1048,7 @@ mark.hit {
 
 .btn:hover:not(:disabled) {
   background: var(--surface-3);
-  border-color: #4a5666;
+  border-color: #57647a;
   color: var(--text);
 }
 
@@ -1522,7 +1524,7 @@ mark.hit {
 }
 
 .md pre {
-  background: #0b0e14;
+  background: #0d1219;
   border: 1px solid var(--border);
   border-radius: var(--r);
   padding: 10px 12px;

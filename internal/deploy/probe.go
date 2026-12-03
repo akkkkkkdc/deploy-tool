@@ -26,6 +26,12 @@ const (
 	// 上限是为了防止一次传输把 SSH 通道塞满：
 	// 日志可能是几 MB 的二进制/超长行，取尾部一段就够了。
 	probeLogMaxBytes = 128 * 1024
+	// probeCurlTimeout 探端口时 curl 的超时（秒）。
+	//
+	// 端口没监听时连接会被立即拒绝（毫秒级），这个超时只在
+	// 「端口已经 LISTEN 但应用还没响应」时才会等满 —— 而那正是
+	// 探活早期最常见的状态，所以要压短。
+	probeCurlTimeout = 2
 )
 
 // ProbeOptions 一次探活的配置。
@@ -531,7 +537,13 @@ echo '__PID__'
 _pid=""
 _pid_any=""
 for _d in /proc/[0-9]*; do
-  _c=$(cat "$_d/comm" 2>/dev/null)
+  _c=""
+  # 先用 test 判一下（内建，零 fork）：/proc 不可用时 glob 会原样展开，
+  # 直接重定向会报错刷 stderr。
+  [ -r "$_d/comm" ] || continue
+  # 注意：不能用 "|| continue" —— read 读到**没有换行符**的文件时返回非 0，
+  # 会把这个进程误当成"没读到"。读不到就让它留空，由下面的 case 过滤。
+  read -r _c < "$_d/comm" 2>/dev/null
   case "$_c" in java*) ;; *) continue ;; esac
   if tr '\0' ' ' < "$_d/cmdline" 2>/dev/null | grep -qF -- "$_jar"; then
     [ -z "$_pid_any" ] && _pid_any=${_d#/proc/}
@@ -552,21 +564,9 @@ _snap=@SNAP@
 _start=@STARTUNIX@
 _now=$(date +%s 2>/dev/null)
 case "$_now" in ''|*[!0-9]*) _now=0 ;; esac
-_mtime() {
-  _m=$(stat -c %Y "$1" 2>/dev/null) || _m=$(stat -f %m "$1" 2>/dev/null) || _m=''
-  printf '%s' "$_m"
-}
-_recent() {
-  case "$1" in ''|*[!0-9]*) return 1 ;; esac
-  if [ "$_start" -gt 0 ]; then
-    [ "$1" -ge "$_start" ] && return 0
-    return 1
-  fi
-  [ "$_now" -gt 0 ] || return 1
-  [ $((_now - $1)) -le 600 ] && return 0
-  return 1
-}
-_logport=""
+# ── 收集候选文件（纯 shell，零 fork）────────────────────────────────────────
+# 用位置参数装路径：wc "$@" 能正确处理路径里的空格。
+set --
 _done=""
 for _f in @CANDS@; do
   [ -f "$_f" ] || continue
@@ -576,38 +576,65 @@ for _f in @CANDS@; do
   esac
   case " $_done " in *" $_abs "*) continue ;; esac
   _done="$_done $_abs"
-  _cur=$(wc -c < "$_abs" 2>/dev/null | tr -d ' ')
-  case "$_cur" in ''|*[!0-9]*) _cur=0 ;; esac
-  [ "$_cur" -gt 0 ] || continue
-  _known=0
-  _old=0
-  if [ -n "$_snap" ]; then
-    _old=$(printf '%s\n' "$_snap" | awk -v p="$_abs" 'index($0, p "|") == 1 { print substr($0, length(p) + 2); exit }')
-    case "$_old" in ''|*[!0-9]*) _old=0 ;; *) _known=1 ;; esac
+  set -- "$@" "$_abs"
+done
+# ── 一次 wc 拿全部大小，一次 awk 算出每个文件该从哪个偏移读 ──────────────────
+_todo=$(
+  if [ $# -gt 0 ]; then
+    {
+      [ -n "$_snap" ] && printf '%s\n' "$_snap"
+      echo '__CAND__'
+      wc -c "$@" 2>/dev/null
+    } | awk '
+      $0 == "__CAND__" { cand = 1; next }
+      !cand { i = index($0, "|"); if (i > 0) snap[substr($0, 1, i - 1)] = substr($0, i + 1); next }
+      {
+        path = $0
+        sub(/^[ \t]*[0-9]+[ \t]+/, "", path)
+        if (path == "total" || path == "") next
+        size = $1 + 0
+        if (path in snap) {
+          old = snap[path] + 0
+          if (size > old) printf "%s|%s|G\n", path, old
+          else if (size < old) printf "%s|0|T\n", path
+        } else {
+          printf "%s|0|N\n", path
+        }
+      }
+    '
   fi
-  if [ "$_known" = "1" ]; then
-    if [ "$_cur" -gt "$_old" ]; then
-      _off=$_old
-    elif [ "$_cur" -lt "$_old" ]; then
-      _recent "$(_mtime "$_abs")" || continue
-      _off=0
+)
+_logport=""
+_old_ifs=$IFS
+IFS='
+'
+for _line in $_todo; do
+  _p=${_line%%|*}
+  _rest=${_line#*|}
+  _off=${_rest%%|*}
+  _kind=${_rest#*|}
+  [ -n "$_p" ] || continue
+  if [ "$_kind" != "G" ]; then
+    # 新文件 / 被截断重写：整份都算新的，但要确认确实是这次动的
+    _mt=$(stat -c %Y "$_p" 2>/dev/null) || _mt=$(stat -f %m "$_p" 2>/dev/null) || _mt=''
+    case "$_mt" in ''|*[!0-9]*) continue ;; esac
+    if [ "$_start" -gt 0 ]; then
+      [ "$_mt" -ge "$_start" ] || continue
     else
-      continue
+      [ "$_now" -gt 0 ] || continue
+      [ $((_now - _mt)) -le 600 ] || continue
     fi
-  else
-    _recent "$(_mtime "$_abs")" || continue
     _off=0
   fi
-  _body=$(tail -c +$((_off + 1)) "$_abs" 2>/dev/null | tail -c @MAXBYTES@ | tr -d '\000' | tail -n @LOGLINES@)
-  [ -n "$_body" ] || continue
-  echo "__DT_FILE__ $_abs"
+  echo "__DT_FILE__ $_p"
   echo '__DT_BODY__'
-  printf '%s\n' "$_body"
+  tail -c +$((_off + 1)) "$_p" 2>/dev/null | tail -c @MAXBYTES@ | tail -n @LOGLINES@
   if [ -z "$_logport" ]; then
-    _lp=$(printf '%s\n' "$_body" | grep -i 'started on port' | head -1 | sed 's/.*started on port[^0-9]*\([0-9][0-9]*\).*/\1/')
+    _lp=$(tail -c +$((_off + 1)) "$_p" 2>/dev/null | grep -a -i -m1 'started on port' | sed 's/.*started on port[^0-9]*\([0-9][0-9]*\).*/\1/')
     case "$_lp" in ''|*[!0-9]*) ;; *) _logport=$_lp ;; esac
   fi
 done
+IFS=$_old_ifs
 
 echo '__PORTS__'
 _laddr=$( (ss -lnt 2>/dev/null | awk 'NR>1 {print $4}'; netstat -lnt 2>/dev/null | awk 'NR>2 {print $4}') 2>/dev/null)
@@ -639,10 +666,10 @@ for _p in $_cands; do
   _is_listening "$_p" && _lis=1
   _code="-"
   if command -v curl >/dev/null 2>&1; then
-    _code=$(curl -s -o /dev/null -w '%{http_code}' -m 3 "http://127.0.0.1:$_p/" 2>/dev/null)
+    _code=$(curl -s -o /dev/null -w '%{http_code}' -m @CURLTIMEOUT@ "http://127.0.0.1:$_p/" 2>/dev/null)
     [ -z "$_code" ] && _code="-"
   elif command -v wget >/dev/null 2>&1; then
-    if wget -q -O /dev/null -T 3 "http://127.0.0.1:$_p/" 2>/dev/null; then _code=200; else _code=000; fi
+    if wget -q -O /dev/null -T @CURLTIMEOUT@ "http://127.0.0.1:$_p/" 2>/dev/null; then _code=200; else _code=000; fi
   fi
   echo "$_p:$_lis:$_code"
 done
@@ -687,6 +714,7 @@ func probeCommand(opt ProbeOptions) string {
 		"@CANDS@", cands,
 		"@MAXBYTES@", strconv.Itoa(probeLogMaxBytes),
 		"@LOGLINES@", strconv.Itoa(probeLogScan),
+		"@CURLTIMEOUT@", strconv.Itoa(probeCurlTimeout),
 		"@USERPORT@", userPort,
 		"@HTTPCMD@", httpCmd,
 	).Replace(probeScriptTemplate)

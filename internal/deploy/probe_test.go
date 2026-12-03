@@ -369,10 +369,58 @@ func TestProbeCommandLogOffset(t *testing.T) {
 
 // TestProbeCommandLogOffsetLookup 快照的查找方式必须是"整行前缀匹配"，
 // 否则 /home/app/log 和 /home/app/log2 这种会互相串。
+//
+// 新版把「快照 + 所有候选文件大小」合并成**一次** awk 处理，
+// 所以查找是在 awk 的数组里做的 —— 但匹配规则同样必须是整行前缀。
 func TestProbeCommandLogOffsetLookup(t *testing.T) {
 	cmd := probeCommand(ProbeOptions{Dir: "/home/wy/testA", JarName: "a.jar"})
-	if !strings.Contains(cmd, `index($0, p "|") == 1`) {
-		t.Fatalf("快照查找应当按整行前缀匹配：\n%s", cmd)
+	for _, want := range []string{
+		`snap[substr($0, 1, i - 1)] = substr($0, i + 1)`,
+		`if (path in snap)`,
+	} {
+		if !strings.Contains(cmd, want) {
+			t.Fatalf("快照查找应当按整行前缀匹配（%q）：\n%s", want, cmd)
+		}
+	}
+}
+
+// TestProbeCommandLowFork 探活脚本每个候选日志文件只该 fork 一次（wc），
+// 其余（awk 合并、stat 判断、tail 取内容）都是全局的。
+//
+// 之前是每个文件一次 wc + 一次 awk + 四次 tail，
+// 远端日志目录几十个文件就是几百次 fork —— 一轮探活要一秒多。
+func TestProbeCommandLowFork(t *testing.T) {
+	cmd := probeCommand(ProbeOptions{Dir: "/home/wy/testA", JarName: "a.jar"})
+	// 一次 wc 拿全部文件大小。
+	if !strings.Contains(cmd, `wc -c "$@"`) {
+		t.Fatalf("应当一次 wc 拿全部文件大小：\n%s", cmd)
+	}
+	// 只出现一次 awk（合并快照与大小的那次）。
+	if n := strings.Count(cmd, "snap[substr($0, 1, i - 1)]"); n != 1 {
+		t.Fatalf("日志段应当只用一次 awk 处理快照，实际 %d 次：\n%s", n, cmd)
+	}
+	// 读文件内容的管道固定三段，别越加越多。
+	if n := strings.Count(cmd, "tail -c"); n != 3 {
+		t.Fatalf("tail -c 应当是 3 次（内容起点 + 字节上限 + 端口提取起点），实际 %d：\n%s", n, cmd)
+	}
+	if n := strings.Count(cmd, "tail -n"); n != 1 {
+		t.Fatalf("tail -n 应当是 1 次（行数上限），实际 %d：\n%s", n, cmd)
+	}
+}
+
+// TestProbeCommandReadComm 找进程时用 shell 内建 read 读 /proc/<pid>/comm，
+// 而不是每个进程 fork 一次 cat —— 远端几百个进程就是几百次 fork。
+func TestProbeCommandReadComm(t *testing.T) {
+	cmd := probeCommand(ProbeOptions{Dir: "/home/wy/testA", JarName: "a.jar"})
+	if !strings.Contains(cmd, `read -r _c < "$_d/comm"`) {
+		t.Fatalf("应当用内建 read 读 comm：\n%s", cmd)
+	}
+	if strings.Contains(cmd, `cat "$_d/comm"`) {
+		t.Fatalf("不该再为每个进程 fork 一次 cat：\n%s", cmd)
+	}
+	// /proc 不可用时 glob 会原样展开，要先判一下再重定向。
+	if !strings.Contains(cmd, `[ -r "$_d/comm" ] || continue`) {
+		t.Fatalf("读 comm 之前应当先判可读：\n%s", cmd)
 	}
 }
 
