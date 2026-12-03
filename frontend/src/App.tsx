@@ -71,8 +71,10 @@ export default function App() {
   // 本次部署耗时：总耗时（点击部署 → 结束）与启动耗时（脚本跑完 → 探活通过）
   const [durationMs, setDurationMs] = useState(0)
   const [startupMs, setStartupMs] = useState(0)
-  // 探活的判定来源：log / http / process。只有 log 的启动耗时是应用自报的真实值。
+  // 探活的判定来源：log / http / port。只有 log 的启动耗时是应用自报的真实值。
   const [startupSource, setStartupSource] = useState('')
+  // 探活判定用的端口（0 = 没拿到端口）。
+  const [startupPort, setStartupPort] = useState(0)
 
   const [sidebarW, setSidebarW] = useState(SIDEBAR_DEFAULT)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -192,11 +194,13 @@ export default function App() {
         durationMs?: number
         startupMs?: number
         startupSource?: string
+        startupPort?: number
       }) => {
         setRunning(false)
         setDurationMs(e.durationMs ?? 0)
         setStartupMs(e.startupMs ?? 0)
         setStartupSource(e.startupSource ?? '')
+        setStartupPort(e.startupPort ?? 0)
         if (e.ok) {
           // 全部步骤通过：步骤条停在「全绿」，不要重置回未开始
           setPct(100)
@@ -301,21 +305,33 @@ export default function App() {
     }
   }
 
-  const doCopyApp = async () => {
-    if (selection?.kind !== 'app') return
-    try {
-      const copy = await API.copyApp(selection.id)
-      setDialog({ type: 'app', app: copy })
-    } catch (e) {
-      setStatus(errText(e))
+  // ── 目标相关动作 ──────────────────────────────────────────────────────────
+  //
+  // 这几个动作都**显式接收目标**，不读全局的 selection。
+  //
+  // 原因（踩过的坑）：右键菜单的 items 是在事件当轮创建并存进 state 的，
+  // 里面的 onClick 闭包捕获的是**那一轮渲染**的 selection。
+  // 而右键时顺手调用的 setSelection 要到下一轮渲染才生效 ——
+  // 于是菜单文案按「右键的那一行」显示（正确），
+  // 点下去却作用在「上一次选中的那一行」（错误）。
+  // 所以菜单项必须自带目标，不能依赖全局状态。
+
+  /** 编辑一个指定目标（服务器或应用）。 */
+  const editTarget = (sel: NonNullable<Selection>) => {
+    if (sel.kind === 'server') {
+      const s = servers.find((v) => v.id === sel.id)
+      if (s) setDialog({ type: 'server', server: s })
+    } else {
+      const a = apps.find((v) => v.id === sel.id)
+      if (a) setDialog({ type: 'app', app: a })
     }
   }
 
-  const doDelete = () => {
-    if (!selection) return
-    if (selection.kind === 'server') {
-      const s = servers.find((x) => x.id === selection.id)
-      const count = apps.filter((a) => a.serverId === selection.id).length
+  /** 删除一个指定目标。 */
+  const deleteTarget = (sel: NonNullable<Selection>) => {
+    if (sel.kind === 'server') {
+      const s = servers.find((x) => x.id === sel.id)
+      const count = apps.filter((a) => a.serverId === sel.id).length
       setDialog({
         type: 'confirm',
         title: '删除服务器',
@@ -324,7 +340,7 @@ export default function App() {
         confirmText: '删除',
         onConfirm: async () => {
           try {
-            await API.deleteServer(selection.id)
+            await API.deleteServer(sel.id)
             setSelection(null)
             await reload()
             setStatus('已删除服务器')
@@ -334,7 +350,7 @@ export default function App() {
         },
       })
     } else {
-      const a = apps.find((x) => x.id === selection.id)
+      const a = apps.find((x) => x.id === sel.id)
       setDialog({
         type: 'confirm',
         title: '删除应用',
@@ -343,7 +359,7 @@ export default function App() {
         confirmText: '删除',
         onConfirm: async () => {
           try {
-            await API.deleteApp(selection.id)
+            await API.deleteApp(sel.id)
             setSelection(null)
             await reload()
             setStatus('已删除应用')
@@ -353,6 +369,27 @@ export default function App() {
         },
       })
     }
+  }
+
+  /** 复制一个指定应用。 */
+  const copyAppById = async (appId: number) => {
+    try {
+      const copy = await API.copyApp(appId)
+      setDialog({ type: 'app', app: copy })
+    } catch (e) {
+      setStatus(errText(e))
+    }
+  }
+
+  // 侧边栏底部按钮用的是「当前选中项」，走全局 selection 是对的。
+  const doCopyApp = async () => {
+    if (selection?.kind !== 'app') return
+    await copyAppById(selection.id)
+  }
+
+  const doDelete = () => {
+    if (!selection) return
+    deleteTarget(selection)
   }
 
   const onContextMenu = (sel: NonNullable<Selection>, x: number, y: number) => {
@@ -368,17 +405,34 @@ export default function App() {
         icon: <IconFolder size={13} />,
         onClick: () => setDialog({ type: 'move', serverId: sel.id }),
       })
-      items.push({ label: '编辑服务器', icon: <IconServer size={13} />, onClick: doEdit })
-      items.push({ label: '删除服务器', icon: <IconTrash size={13} />, onClick: doDelete, danger: true })
+      items.push({
+        label: '编辑服务器',
+        icon: <IconServer size={13} />,
+        onClick: () => editTarget(sel),
+      })
+      items.push({
+        label: '删除服务器',
+        icon: <IconTrash size={13} />,
+        onClick: () => deleteTarget(sel),
+        danger: true,
+      })
     } else {
       const a = apps.find((v) => v.id === sel.id)
       items.push({ label: '部署此应用', icon: <IconRocket size={13} />, onClick: () => a && doDeploy(a) })
-      items.push({ label: '编辑应用', icon: <IconPackage size={13} />, onClick: doEdit })
-      items.push({ label: '复制应用', icon: <IconLayers size={13} />, onClick: doCopyApp })
+      items.push({
+        label: '编辑应用',
+        icon: <IconPackage size={13} />,
+        onClick: () => editTarget(sel),
+      })
+      items.push({
+        label: '复制应用',
+        icon: <IconLayers size={13} />,
+        onClick: () => copyAppById(sel.id),
+      })
       items.push({
         label: '删除应用',
         icon: <IconTrash size={13} />,
-        onClick: doDelete,
+        onClick: () => deleteTarget(sel),
         danger: true,
       })
     }
@@ -387,13 +441,7 @@ export default function App() {
 
   const doEdit = () => {
     if (!selection) return
-    if (selection.kind === 'server') {
-      const s = servers.find((v) => v.id === selection.id)
-      if (s) setDialog({ type: 'server', server: s })
-    } else {
-      const a = apps.find((v) => v.id === selection.id)
-      if (a) setDialog({ type: 'app', app: a })
-    }
+    editTarget(selection)
   }
 
   // ── 分组（文件夹）操作 ──────────────────────────────────────────────────────
@@ -621,6 +669,7 @@ export default function App() {
             probeEnabled={!!selectedApp?.probeEnabled}
             onToggleProbe={toggleProbe}
             startupSource={startupSource}
+            startupPort={startupPort}
             durationMs={durationMs}
             startupMs={startupMs}
             onClear={() => setLogs([])}

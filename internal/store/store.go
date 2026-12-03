@@ -56,7 +56,11 @@ type App struct {
 	ProbeURL string `json:"probeUrl"`
 	// ProbeLog 启动日志文件名（可选，相对远端部署目录）。
 	// 填了就能从日志里读出精确的启动耗时与失败原因。
-	ProbeLog  string `json:"probeLog"`
+	ProbeLog string `json:"probeLog"`
+	// ProbePort 服务端口（可选）。
+	// 填了探活就优先按「这个端口有没有开始监听」判定就绪；
+	// 不填则自动从日志声明或进程持有的监听 socket 里找。
+	ProbePort int `json:"probePort"`
 	ServerName string `json:"serverName"`
 	IP         string `json:"ip"`
 	Port       int    `json:"port"`
@@ -216,6 +220,7 @@ func (s *Store) migrate() error {
 			probe_enabled INTEGER DEFAULT 1,
 			probe_url TEXT DEFAULT '',
 			probe_log TEXT DEFAULT '',
+			probe_port INTEGER DEFAULT 0,
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 			FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
 		)`,
@@ -269,6 +274,7 @@ func (s *Store) migrate() error {
 		{"apps", "probe_enabled", "INTEGER DEFAULT 1"},
 		{"apps", "probe_url", "TEXT DEFAULT ''"},
 		{"apps", "probe_log", "TEXT DEFAULT ''"},
+		{"apps", "probe_port", "INTEGER DEFAULT 0"},
 		{"deploy_history", "duration_ms", "INTEGER DEFAULT 0"},
 		{"deploy_history", "startup_ms", "INTEGER DEFAULT 0"},
 	}
@@ -561,7 +567,7 @@ func (s *Store) ListApps() ([]App, error) {
 	rows, err := s.db.Query(`SELECT a.id, a.server_id, a.name, a.jar_name, a.sh_name,
 		COALESCE(a.sh_path,''), COALESCE(a.maven_module,''), COALESCE(a.local_project_path,''),
 		COALESCE(a.script_args,'restart'), COALESCE(a.server_path,''),
-		COALESCE(a.probe_enabled,1), COALESCE(a.probe_url,''), COALESCE(a.probe_log,''),
+		COALESCE(a.probe_enabled,1), COALESCE(a.probe_url,''), COALESCE(a.probe_log,''), COALESCE(a.probe_port,0),
 		s.name, s.ip, s.port, s.username
 		FROM apps a JOIN servers s ON a.server_id = s.id ORDER BY a.id`)
 	if err != nil {
@@ -573,7 +579,7 @@ func (s *Store) ListApps() ([]App, error) {
 		var v App
 		if err := rows.Scan(&v.ID, &v.ServerID, &v.Name, &v.JarName, &v.ShName,
 			&v.ShPath, &v.MavenModule, &v.LocalProjectPath, &v.ScriptArgs, &v.ServerPath,
-			&v.ProbeEnabled, &v.ProbeURL, &v.ProbeLog,
+			&v.ProbeEnabled, &v.ProbeURL, &v.ProbeLog, &v.ProbePort,
 			&v.ServerName, &v.IP, &v.Port, &v.Username); err != nil {
 			return nil, err
 		}
@@ -588,12 +594,12 @@ func (s *Store) GetApp(id int) (App, error) {
 	err := s.db.QueryRow(`SELECT a.id, a.server_id, a.name, a.jar_name, a.sh_name,
 		COALESCE(a.sh_path,''), COALESCE(a.maven_module,''), COALESCE(a.local_project_path,''),
 		COALESCE(a.script_args,'restart'), COALESCE(a.server_path,''),
-		COALESCE(a.probe_enabled,1), COALESCE(a.probe_url,''), COALESCE(a.probe_log,''),
+		COALESCE(a.probe_enabled,1), COALESCE(a.probe_url,''), COALESCE(a.probe_log,''), COALESCE(a.probe_port,0),
 		s.name, s.ip, s.port, s.username
 		FROM apps a JOIN servers s ON a.server_id = s.id WHERE a.id=?`, id).
 		Scan(&v.ID, &v.ServerID, &v.Name, &v.JarName, &v.ShName,
 			&v.ShPath, &v.MavenModule, &v.LocalProjectPath, &v.ScriptArgs, &v.ServerPath,
-			&v.ProbeEnabled, &v.ProbeURL, &v.ProbeLog,
+			&v.ProbeEnabled, &v.ProbeURL, &v.ProbeLog, &v.ProbePort,
 			&v.ServerName, &v.IP, &v.Port, &v.Username)
 	return v, err
 }
@@ -611,16 +617,16 @@ func (s *Store) SaveApp(a App) (int, error) {
 	if a.ID > 0 {
 		_, err := s.db.Exec(`UPDATE apps SET server_id=?, name=?, jar_name=?, sh_name=?,
 			sh_path=?, script_args=?, maven_module=?, local_project_path=?, server_path=?,
-			probe_enabled=?, probe_url=?, probe_log=? WHERE id=?`,
+			probe_enabled=?, probe_url=?, probe_log=?, probe_port=? WHERE id=?`,
 			a.ServerID, a.Name, a.JarName, a.ShName,
 			args[0], args[1], args[2], args[3], args[4],
-			probe, a.ProbeURL, a.ProbeLog, a.ID)
+			probe, a.ProbeURL, a.ProbeLog, a.ProbePort, a.ID)
 		return a.ID, err
 	}
-	res, err := s.db.Exec(`INSERT INTO apps (server_id, name, jar_name, sh_name, sh_path, script_args, maven_module, local_project_path, server_path, probe_enabled, probe_url, probe_log)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+	res, err := s.db.Exec(`INSERT INTO apps (server_id, name, jar_name, sh_name, sh_path, script_args, maven_module, local_project_path, server_path, probe_enabled, probe_url, probe_log, probe_port)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ServerID, a.Name, a.JarName, a.ShName, args[0], args[1], args[2], args[3], args[4],
-		probe, a.ProbeURL, a.ProbeLog)
+		probe, a.ProbeURL, a.ProbeLog, a.ProbePort)
 	if err != nil {
 		return 0, err
 	}

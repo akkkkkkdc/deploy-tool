@@ -175,6 +175,10 @@ func (a *App) SaveApp(ap store.App) (int, error) {
 	if ap.ServerID <= 0 {
 		return 0, fmt.Errorf("请选择所属服务器")
 	}
+	// 服务端口填了就按它判定就绪，范围要合法。
+	if ap.ProbePort < 0 || ap.ProbePort > 65535 {
+		return 0, fmt.Errorf("服务端口必须是 1-65535 之间的数字")
+	}
 	return st.SaveApp(ap)
 }
 
@@ -429,9 +433,11 @@ type DeployDoneEvent struct {
 	DurationMs int64 `json:"durationMs"`
 	// StartupMs 从启动脚本执行完到探活确认应用起来的耗时（毫秒）。
 	StartupMs int64 `json:"startupMs"`
-	// StartupSource 探活判定来源：log / http / process。
+	// StartupSource 探活判定来源：log / http / port。
 	// 只有 log 说明那个耗时是应用自报的真实启动耗时。
 	StartupSource string `json:"startupSource"`
+	// StartupPort 探活判定用的端口（0 = 没拿到端口）。
+	StartupPort int `json:"startupPort"`
 }
 
 // StartDeploy 启动一次部署（异步）。
@@ -536,6 +542,7 @@ func (a *App) StartDeploy(appID int) error {
 			DurationMs:    durationMs,
 			StartupMs:     result.StartupMs,
 			StartupSource: result.StartupSource,
+			StartupPort:   result.StartupPort,
 		})
 	}()
 

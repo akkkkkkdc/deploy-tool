@@ -387,6 +387,188 @@ SSH 连上之后多跑一条 `command -v java`：远端 PATH 里没有 `java` �
 
 ---
 
+## v2.8 变更（启动脚本可留空 + 脚本模板参考）
+
+### ① 启动脚本不用非填不可
+
+原来「启动脚本」是必填的，不填连保存都报错。可很多人就是想用最朴素的
+`java -jar` 起一下，不值得为它写脚本。
+
+留空时走**默认启动**（`internal/deploy/defaultstart.go`），一条命令干三件事：
+
+1. **停掉远端同名的旧进程** —— 不停的话重新部署会变成两个进程抢同一个端口，
+   新起的那个直接起不来（用户自己的脚本也是先 stop 再 start，行为一致）
+2. **`nohup "$JAVA_BIN" -jar "<jar>" &` 后台起** —— 必须后台，命令立刻返回，
+   探活才能接着轮询
+3. **输出写进部署目录的 `nohup.out`** —— 探活默认读的就是它，起不来时能看到日志
+
+`java` 优先取 PATH 里的，其次 `JAVA_HOME`，都没有才让 java 自己报错
+（比 shell 报 command not found 人话）。
+
+部署记录里的字段从「脚本」改成「启动方式」，无脚本时写「默认启动 java -jar xxx.jar」。
+
+> 命令里**刻意不用单引号**：外层 `shQuote` 用单引号包住整条命令，
+> 内层再用单引号就得层层转义，日志里也没法看。
+
+预检里「启动脚本未填写」从**硬错误降为提示** —— 留空是合法用法，
+但用户该知道会走默认启动、想自己控制就去填。
+
+### ② 顶栏「脚本模板」按钮
+
+用户给了一份自己的 `uu-industry.sh` 当参考。工具把它改写成模板
+（`script_template.md`，`go:embed`），顶栏加一个「脚本模板」按钮，
+点开是一份带说明的完整参考 + 一键复制。
+
+- 模板里的 `{{JAR_NAME}}` / `{{REMOTE_DIR}}` 由工具**自动替好**（它确实知道）
+- `{{PORT}}` / `{{ACTIVE_PROFILE}}` / `{{OOM_NAME}}` 留着给用户填，
+  模板自带**占位符对照表**说明每个填什么
+- 顺手修了用户脚本里的两个问题：`source /etc/profile` 写在 shebang **前面**
+  （`sh` 调用时能跑，直接执行则 shebang 失效）；`----spring.profiles.active`
+  是四个横线，属非标准写法
+
+---
+
+## v2.9 变更（右键菜单对准目标 + 探活真判定）
+
+### ① 左侧右键菜单会串
+
+**先复现，再改。** 之前想用 CDP 连真机，但 `go-webview2` 的 `webviewloader`
+会主动把 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 清空
+（`env_create.go` 的 `preventEnvAndRegistryOverrides`），CDP 根本起不来。
+改走另一条路：用系统 Edge（`channel: 'msedge'`）加载**生产构建产物**
+`frontend/dist`，用 `addInitScript` 桩掉 Wails 后端，Playwright 直接派发右键 ——
+驱动的是**真实 bundle 的真实 React 代码**。
+
+复现结果（`toolchain/e2e/menu_test.js`）：
+
+| 场景 | 结果 |
+|---|---|
+| 右键服务器 BetaSrv → 点「编辑服务器」 | 弹出的是**编辑应用 AlphaApp** |
+| 右键服务器 BetaSrv → 点「删除服务器」 | 弹出的是**删除应用 AlphaApp** |
+| 右键应用 AlphaApp → 点「编辑应用」 | 弹出的是**编辑服务器 BetaSrv** |
+| 右键应用 → 点「复制应用」 | **后端一次都没被调用**（`CopyApp` 调用列表为空） |
+
+> 菜单**文案**是对的（按右键目标生成），错的是**动作作用的对象**。
+
+**真因**：`items` 数组在事件当轮创建并存进 state，里面的 `onClick` 闭包
+捕获的是**那一轮渲染**的 `selection`；而右键时顺手调的 `setSelection`
+要到下一轮渲染才生效。于是「文案按右键的那一行，点下去作用在上一次
+选中的那一行」。
+
+**修法**：菜单动作全部改成显式接收右键目标 —— `editTarget(sel)` /
+`deleteTarget(sel)` / `copyAppById(appId)`，与全局 `selection` 彻底解耦。
+侧边栏底部的「编辑 / 删除 / 复制」按钮语义不同，仍用全局 `selection`。
+
+修完 **14/14**（右键 + 点菜单 + 看弹窗标题与内容 + 看后端调用）。
+
+### ② 探活是假的
+
+**原来在判什么**：只判「远端能不能匹配到这个 jar 的进程」。
+`nohup` 一执行进程就有了，但 Spring 上下文还没起来、端口还没监听 ——
+所以探活第一次就「通过」。实测用户真实部署记录里 `startup_ms`
+是 40 / 35 / 43 / 358 / 105 毫秒，这个数字说明它什么都没等。
+
+**现在判什么**（`internal/deploy/probe.go` 重写）：
+
+1. **找进程**：扫 `/proc/<pid>/comm` 是 `java` 且 `cmdline` 含该 jar 的进程。
+   按 `comm` 过滤是关键 —— 探活命令自己的 shell 的 `comm` 是 `bash`，
+   而老写法 `ps -ef | grep jar` 会匹配到 `grep` 自己（`grep -v grep` 只能
+   挡住含 "grep" 字样的行，靠不住）。`/proc` 不可用时退回 `ps -eo pid=,comm=,args=`。
+2. **找端口**：用户填的「服务端口」> 日志里应用自报的端口
+   （`Tomcat started on port(s): 8080` / `Netty` / `Undertow`）
+   > 该进程实际持有的监听 socket（`ss -lntp`，退回 `netstat -lntp`）
+3. **判定**：日志自报 `Started X in N seconds` > 健康检查 2xx/3xx
+   > **端口进入 LISTEN 状态**
+4. 「进程存在」**不再**算就绪，只作为进度信息展示
+5. **只读本次启动新写出来的日志**：启动前记下日志文件路径与大小，
+   探活时从该偏移往后读。用户脚本用 `>>` 追加日志时，上一轮残留的
+   `Started X in ...` 不会被误当成本次启动成功。
+   偏移量只有在「当前文件就是启动前那个」且「当前大小 ≥ 启动前大小」
+   时才生效 —— 文件被 `>` 截断过就退回 0。
+6. 新增 `apps.probe_port`（`ALTER TABLE` 追加，老库自动迁移），
+   控制台标题栏显示「端口 8080 已就绪」。
+
+### ③ 踩到的一个坑
+
+`@DIR@` / `@LOGPATH@` 被 `shQuote` 加了单引号后又被塞进**双引号**里：
+
+```sh
+_logfile="'/home/wy/testA'/$_f"     # 单引号成了路径的一部分
+if [ "$_logfile" = "'/home/wy/testA/nohup.out'" ]; then   # 永远不相等
+```
+
+远端路径带上字面单引号 → 文件读不到、日志偏移永远对不上。
+改成先赋值给 shell 变量再引用（`_dir='...'` / `_logpath='...'`）。
+
+**这个坑是靠「真的把脚本跑一遍」抓到的**，光看 Go 代码看不出来。
+
+### ④ 这一轮的验证
+
+**探活脚本用 Git Bash 实跑**（`bash -n` 语法检查 + 桩程序跑 4 个场景）：
+
+```
+$ bash -n probe.sh                # 语法检查通过
+$ SIM_PID=4242 SIM_NOLISTEN=0 ... bash sim.sh
+__PID__
+4242
+__LOGFILE__
+/home/wy/testA/nohup.out
+__LOGTAIL__
+2026-12-03 10:00:12.331 INFO ... Tomcat started on port(s): 8080 (http) ...
+2026-12-03 10:00:15.120 INFO ... Started App in 12.345 seconds
+__PORTS__
+8080:1:200
+9090:1:200
+__HTTP__
+-
+```
+
+| 场景 | 期望 | 结果 |
+|---|---|---|
+| 完全启动（日志有 Started） | 判 log，读到 **12.345** 秒（不是旧的 1.000） | ✅ |
+| 端口已监听、日志还没写完 | 判 port，端口 8080 | ✅ |
+| 进程在、端口没监听 | **不就绪**，说清在等 8080 | ✅ |
+| 进程没出现 | 不就绪，「应用进程尚未出现」 | ✅ |
+
+4/4 与 Go 侧判定一致（`parseProbeOutput` + `judge` 喂真实输出）。
+
+**Go 单测**（`internal/deploy/probe_test.go` 重写）：
+
+```
+TestJudgeLogStarted              日志自报启动完成 -> log
+TestJudgeHTTP                    健康检查 200 -> http
+TestJudgePortListening           端口在监听 -> port
+TestJudgeProcessAloneIsNotReady  进程在但端口没监听 -> **不就绪**（本次修的核心）
+TestJudgeNoCurlFallback          没有 curl 也不误判
+TestParseLogPort                 Tomcat/Netty/Undertow 端口解析
+TestProbeCommandLogOffset        日志偏移量写进命令
+TestWaitingForHint               没就绪时说清在等哪个端口
+```
+
+**真机 UIA**（`uia_v29.ps1`，私有桌面 + 真实 WebView2 + 真实数据库副本）：
+**15/15** —— 服务端口字段存在且能从库里读回 8080、详情面板显示端口、
+提示文案说清「端口有没有开始监听」、v2.8 的空脚本行为没退化。
+
+**迁移实测**：拿一份**没有 `probe_port` 列**的库副本启动应用，
+列自动加上来了，已有数据完好（`probe_port` 全为 0）。
+
+**回归**（最终交付产物 `build/bin/DeployTool.exe`）：
+
+| 套件 | 结果 |
+|---|---|
+| `uia_v29.ps1`（本轮） | **15/15** |
+| `uia_v28.ps1`（v2.8 脚本模板 / 默认启动） | **24/24** |
+| `uia_v27.ps1`（v2.7 预检，两种场景） | **9/9 + 11/11** |
+| `uia_v26.ps1`（v2.6 探活开关） | **20/20** |
+| `uia_v25.ps1`（v2.5） | **16/16** |
+| `uia_v24.ps1`（v2.4） | **25/25** |
+| `uia_v23.ps1`（v2.3） | **20/20** |
+| `uia_v22.ps1`（v2.2） | **21/21** |
+
+**真机右键回归**（Playwright 驱动生产 bundle）：**14/14**
+
+---
+
 ## 为什么重写
 
 原版最大的问题是「双击 exe 打开太慢」。逐项拆开看，慢在四处，且都 PyQt6/PyInstaller 本身无关：

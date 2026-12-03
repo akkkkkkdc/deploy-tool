@@ -45,37 +45,54 @@ func TestJudgeHTTP(t *testing.T) {
 	}
 }
 
-// TestJudgeHTTPFailureFallsBackToProcess 健康检查 500 但进程在，仍算已启动
-// （进程兜底），不能因为健康检查没配好就判定失败。
-func TestJudgeHTTPFailureFallsBackToProcess(t *testing.T) {
-	one := probeOnceResult{http: "500", proc: "root 123 java -jar app.jar"}
+// TestJudgePortListening 端口开始监听即判定为已启动 —— 这就是「等这个 jar 的端口」。
+func TestJudgePortListening(t *testing.T) {
+	one := probeOnceResult{
+		pid:   4242,
+		ports: []portState{{Port: 8080, Listening: true, HTTP: "200"}},
+	}
 	alive, reason, _, source := judge(one)
 	if !alive {
-		t.Fatalf("进程存在时应当判定为已启动，实际 reason=%q", reason)
+		t.Fatalf("端口在监听时应当判定为已启动，实际 reason=%q", reason)
 	}
-	if source != "process" {
-		t.Fatalf("健康检查失败后应当退回进程判定，实际来源 %q", source)
+	if source != "port" {
+		t.Fatalf("端口判定的来源应当是 port，实际 %q", source)
+	}
+	if !strings.Contains(reason, "8080") {
+		t.Fatalf("判定依据里应当带上端口号: %q", reason)
 	}
 }
 
-// TestJudgeNoCurlFallback 远端没有 curl 时（NOCURL）不应误判为已启动。
+// TestJudgeProcessAloneIsNotReady 进程在、端口没监听 —— **不能**判定为就绪。
+//
+// 这是这次重写的核心：nohup 一执行进程就有了，但 Spring 上下文还没起来，
+// 端口还没监听。按进程判定等于没探。
+func TestJudgeProcessAloneIsNotReady(t *testing.T) {
+	one := probeOnceResult{
+		pid:   4242,
+		ports: []portState{{Port: 8080, Listening: false, HTTP: "-"}},
+	}
+	alive, reason, _, source := judge(one)
+	if alive {
+		t.Fatal("进程存在但端口没监听时不应判定为已启动")
+	}
+	if source != "" {
+		t.Fatalf("没就绪时不应有判定来源，实际 %q", source)
+	}
+	if !strings.Contains(reason, "8080") {
+		t.Fatalf("未就绪的原因里应当说清楚还在等哪个端口: %q", reason)
+	}
+	if !strings.Contains(reason, "4242") {
+		t.Fatalf("未就绪的原因里应当带上进程号: %q", reason)
+	}
+}
+
+// TestJudgeNoCurlFallback 远端没有 curl 时（NOCURL）且没有端口，不应误判为已启动。
 func TestJudgeNoCurlFallback(t *testing.T) {
 	one := probeOnceResult{http: "NOCURL"}
 	alive, _, _, _ := judge(one)
 	if alive {
-		t.Fatal("没有 curl 且没有进程时不应判定为已启动")
-	}
-}
-
-// TestJudgeProcess 进程存在即判定为已启动（零配置兜底）。
-func TestJudgeProcess(t *testing.T) {
-	one := probeOnceResult{proc: "root 123 java -jar industry-0.0.1-SNAPSHOT.jar"}
-	alive, reason, _, source := judge(one)
-	if !alive {
-		t.Fatalf("进程存在时应当判定为已启动，实际 reason=%q", reason)
-	}
-	if source != "process" {
-		t.Fatalf("进程判定的来源应当是 process，实际 %q", source)
+		t.Fatal("没有 curl 且没有端口时不应判定为已启动")
 	}
 }
 
@@ -88,12 +105,18 @@ func TestJudgeNotAlive(t *testing.T) {
 	if reason == "" {
 		t.Fatal("未启动时也要给出判定依据")
 	}
+	if reason != "应用进程尚未出现" {
+		t.Fatalf("进程都没出现时的提示不对: %q", reason)
+	}
 }
 
 // TestParseProbeOutput 解析一次探活命令的输出。
 func TestParseProbeOutput(t *testing.T) {
-	out := "__PROC__\n" +
-		"root 123 java -jar app.jar\n" +
+	out := "__PID__\n" +
+		"4242\n" +
+		"__PORTS__\n" +
+		"8080:1:200\n" +
+		"8443:0:-\n" +
 		"__HTTP__\n" +
 		"200\n" +
 		"__LOGFILE__\n" +
@@ -102,8 +125,17 @@ func TestParseProbeOutput(t *testing.T) {
 		"line1\n" +
 		"line2\n"
 	r := parseProbeOutput(out)
-	if !strings.Contains(r.proc, "java -jar app.jar") {
-		t.Fatalf("进程段解析错误: %q", r.proc)
+	if r.pid != 4242 {
+		t.Fatalf("进程号解析错误: %d", r.pid)
+	}
+	if len(r.ports) != 2 {
+		t.Fatalf("端口段应当解析出 2 个，实际 %d", len(r.ports))
+	}
+	if r.ports[0].Port != 8080 || !r.ports[0].Listening || r.ports[0].HTTP != "200" {
+		t.Fatalf("第一个端口解析错误: %+v", r.ports[0])
+	}
+	if r.ports[1].Port != 8443 || r.ports[1].Listening {
+		t.Fatalf("第二个端口解析错误: %+v", r.ports[1])
 	}
 	if r.http != "200" {
 		t.Fatalf("健康检查段解析错误: %q", r.http)
@@ -113,6 +145,30 @@ func TestParseProbeOutput(t *testing.T) {
 	}
 	if len(r.logTail) != 2 {
 		t.Fatalf("日志尾部应当是 2 行，实际 %d", len(r.logTail))
+	}
+	if r.listeningPort() != 8080 {
+		t.Fatalf("在监听的端口应当是 8080，实际 %d", r.listeningPort())
+	}
+}
+
+// TestParseLogPort 从日志里解析应用自报的端口。
+func TestParseLogPort(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+		want int
+	}{
+		{"tomcat", "2026-12-03 10:00:12.331 INFO  [main] o.s.b.w.e.t.TomcatWebServer  : Tomcat started on port(s): 8080 (http) with context path ''", 8080},
+		{"tomcat https", "Tomcat started on port(s): 8080 (http) and 8443 (https)", 8080},
+		{"netty", "2026-12-03 10:00:12 INFO  [main] c.n.netty.Netty  : Netty started on port(s): 9000", 9000},
+		{"undertow", "Undertow started on port(s) 8181", 8181},
+		{"none", "2026-12-03 10:00:12 INFO  [main] o.s.b.SpringApplication  : Started App in 3.2 seconds", 0},
+	}
+	for _, c := range cases {
+		got := parseLogPort([]string{c.line})
+		if got != c.want {
+			t.Fatalf("%s: 端口解析错误，期望 %d 实际 %d（行=%q）", c.name, c.want, got, c.line)
+		}
 	}
 }
 
@@ -143,13 +199,18 @@ func TestProbeCommand(t *testing.T) {
 	})
 	for _, want := range []string{
 		"cd '/home/wy/testA'",
-		"__PROC__",
+		"__PID__",
+		"__PORTS__",
 		"__HTTP__",
 		"__LOGFILE__",
 		"__LOGTAIL__",
 		"industry-0.0.1-SNAPSHOT.jar",
 		"curl",
 		"actuator/health",
+		// 端口探测必须真的在命令里
+		"ss -lnt",
+		"netstat -lnt",
+		"/proc/[0-9]*",
 	} {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("探活命令缺少 %q：\n%s", want, cmd)
@@ -157,11 +218,21 @@ func TestProbeCommand(t *testing.T) {
 	}
 }
 
-// TestProbeCommandNoURL 没配健康检查时不应出现 curl。
+// TestProbeCommandNoURL 没配健康检查时不该去请求那个地址。
+//
+// 注意：命令里仍然会有 curl —— 它是给每个候选端口做响应探测用的，
+// 跟「健康检查 URL」是两回事。
 func TestProbeCommandNoURL(t *testing.T) {
 	cmd := probeCommand(ProbeOptions{Dir: "/home/wy/testA", JarName: "a.jar"})
-	if strings.Contains(cmd, "curl") {
-		t.Fatalf("没配健康检查 URL 时不应出现 curl：\n%s", cmd)
+	if strings.Contains(cmd, "actuator/health") {
+		t.Fatalf("没配健康检查 URL 时不该出现那个地址：\n%s", cmd)
+	}
+	if !strings.Contains(cmd, "echo '__HTTP__'\necho -") {
+		t.Fatalf("没配健康检查时健康检查段应当留空：\n%s", cmd)
+	}
+	// 但端口探测依然要在
+	if !strings.Contains(cmd, "ss -lnt") {
+		t.Fatalf("没配健康检查 URL 时也必须探测端口：\n%s", cmd)
 	}
 }
 
@@ -175,8 +246,9 @@ func TestProbeCommandLogFileAbsolute(t *testing.T) {
 	if !strings.Contains(cmd, "/var/log/app/startup.log") {
 		t.Fatalf("应当使用指定的日志文件：\n%s", cmd)
 	}
-	if strings.Contains(cmd, "ls -1t") {
-		t.Fatalf("指定了日志文件就不该再自动查找：\n%s", cmd)
+	// 指定了日志文件就直接用它，不再走「自动找最新 .log」那条分支。
+	if !strings.Contains(cmd, "_logfile='/var/log/app/startup.log'") {
+		t.Fatalf("应当把日志文件直接填进命令：\n%s", cmd)
 	}
 }
 
@@ -189,5 +261,52 @@ func TestProbeCommandLogFileRelative(t *testing.T) {
 	})
 	if !strings.Contains(cmd, "/home/wy/testA/nohup.out") {
 		t.Fatalf("相对路径应当拼到远端目录下：\n%s", cmd)
+	}
+}
+
+// TestProbeCommandUserPort 用户填了服务端口时要用它。
+func TestProbeCommandUserPort(t *testing.T) {
+	cmd := probeCommand(ProbeOptions{
+		Dir:     "/home/wy/testA",
+		JarName: "a.jar",
+		Port:    8099,
+	})
+	if !strings.Contains(cmd, "_cands=\"8099\"") {
+		t.Fatalf("用户填的端口应当进入候选端口列表：\n%s", cmd)
+	}
+}
+
+// TestProbeCommandLogOffset 日志偏移量要写进命令，
+// 这样只读本次启动新写出来的内容，不会被上一轮的旧日志骗了。
+func TestProbeCommandLogOffset(t *testing.T) {
+	cmd := probeCommand(ProbeOptions{
+		Dir:     "/home/wy/testA",
+		JarName: "a.jar",
+		LogPath: "/home/wy/testA/nohup.out",
+		LogSize: 4096,
+	})
+	if !strings.Contains(cmd, "_off=4096") {
+		t.Fatalf("日志偏移量应当写进命令：\n%s", cmd)
+	}
+	if !strings.Contains(cmd, "/home/wy/testA/nohup.out") {
+		t.Fatalf("启动前的日志路径应当写进命令：\n%s", cmd)
+	}
+}
+
+// TestWaitingForHint 没就绪时的提示要说清楚在等什么。
+func TestWaitingForHint(t *testing.T) {
+	one := probeOnceResult{
+		pid:   4242,
+		ports: []portState{{Port: 8080, Listening: false}},
+		logTail: []string{
+			"2026-12-03 10:00:12 INFO  [main] o.s.b.w.e.t.TomcatWebServer  : Tomcat started on port(s): 8080 (http)",
+		},
+	}
+	hint := one.waitingFor()
+	if !strings.Contains(hint, "8080") {
+		t.Fatalf("等待提示里应当带上端口号: %q", hint)
+	}
+	if !strings.Contains(hint, "还没开始监听") {
+		t.Fatalf("等待提示应当说清楚还没监听: %q", hint)
 	}
 }

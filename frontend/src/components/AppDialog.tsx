@@ -25,6 +25,7 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
   const [probeEnabled, setProbeEnabled] = useState(app?.probeEnabled ?? true)
   const [probeUrl, setProbeUrl] = useState(app?.probeUrl ?? '')
   const [probeLog, setProbeLog] = useState(app?.probeLog ?? '')
+  const [probePort, setProbePort] = useState(app?.probePort ? String(app.probePort) : '')
   const [serverId, setServerId] = useState<number>(
     app?.serverId ?? presetServerId ?? servers[0]?.id ?? 0,
   )
@@ -75,6 +76,7 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
         probeEnabled,
         probeUrl: probeUrl.trim(),
         probeLog: probeLog.trim(),
+        probePort: Number(probePort) || 0,
       })
       onSaved()
       onClose()
@@ -251,6 +253,22 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
 
           {probeEnabled && (
             <>
+              <div className="field">
+                <label htmlFor="app-probe-port">服务端口（可选）</label>
+                <input
+                  id="app-probe-port"
+                  className="input"
+                  value={probePort}
+                  placeholder="8080"
+                  inputMode="numeric"
+                  onChange={(e) => setProbePort(e.target.value.replace(/[^\d]/g, ''))}
+                />
+                <span className="hint">
+                  填了就按「这个端口有没有开始监听」判定应用是否就绪。
+                  留空则自动找：先看日志里应用自报的端口，再看这个 jar 进程实际持有的端口。
+                </span>
+              </div>
+
               <div className="field">
                 <label htmlFor="app-probe-url">健康检查 URL（可选）</label>
                 <input

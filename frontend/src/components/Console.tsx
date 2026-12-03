@@ -54,10 +54,12 @@ interface Props {
   onToggleProbe: () => void
   /**
    * 探活是通过哪一层判定通过的：
-   * log = 日志里应用自报的启动完成（最准）/ http = 健康检查 / process = 进程存在。
+   * log = 日志里应用自报的启动完成（最准）/ http = 健康检查 / port = 端口开始监听。
    * 只有 log 这一层能给出真实的启动耗时，另外两层只能说明"它已经起来了"。
    */
   startupSource: string
+  /** 探活判定用的端口（0 = 没拿到端口）。 */
+  startupPort: number
   /** 本次部署总耗时（毫秒），从点击「部署」算起。 */
   durationMs: number
   /** 本次启动耗时（毫秒），从启动脚本执行完算起。 */
@@ -155,7 +157,9 @@ export default function Console(p: Props) {
             {p.startupMs > 0 &&
               (p.startupSource === 'log'
                 ? ` · 启动 ${fmtDuration(p.startupMs)}`
-                : ' · 应用已就绪')}
+                : p.startupSource === 'port' && p.startupPort > 0
+                  ? ` · 端口 ${p.startupPort} 已就绪`
+                  : ' · 应用已就绪')}
           </span>
         )}
         <span className="spacer" />

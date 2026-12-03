@@ -76,9 +76,11 @@ type Result struct {
 	// StartupMs 从启动脚本执行完到探活确认应用起来的耗时（毫秒）。
 	// 没做探活或探活没通过时为 0。
 	StartupMs int64
-	// StartupSource 探活的判定来源：log / http / process。
+	// StartupSource 探活的判定来源：log / http / port。
 	// 只有 log 表示是应用自己在日志里报告了启动完成（那个耗时才准确）。
 	StartupSource string
+	// StartupPort 探活判定用的端口（0 = 没拿到端口，例如靠日志或健康检查判定的）。
+	StartupPort int
 }
 
 // Run 执行部署流程。
@@ -306,6 +308,16 @@ func Run(ctx context.Context, opt Options) Result {
 	fullCmd := fmt.Sprintf("bash -lc %s", shQuote(scriptCmd))
 	logf("cmd", "  $ %s", scriptCmd)
 
+	// 启动之前先记住日志文件的样子（路径 + 当前大小）。
+	// 探活时据此只读本次启动新写出来的内容 ——
+	// 用户脚本用 >> 追加日志时，上一轮的 "Started X in 12 seconds"
+	// 还留在文件里，不做偏移就会把旧内容当成本次启动成功的证据。
+	var logPath string
+	var logSize int64
+	if app.ProbeEnabled {
+		logPath, logSize = resolveRemoteLog(conn, scriptDir, app.ProbeLog)
+	}
+
 	runErr := conn.RunStream(fullCmd, func(line string) {
 		if strings.TrimSpace(line) != "" {
 			logf("cmd", "  %s", line)
@@ -319,7 +331,8 @@ func Run(ctx context.Context, opt Options) Result {
 	// ── 9. 启动探活 ────────────────────────────────────────────────────────
 	//
 	// 脚本跑完不代表应用起来了 —— Java 进程往往还要几十秒才真正就绪。
-	// 这里等它真的起来，顺便测出启动耗时；起不来就把远端日志打出来。
+	// 这里等它真的起来（端口开始监听 / 健康检查通过 / 日志自报启动完成），
+	// 顺便测出启动耗时；起不来就把远端日志打出来。
 	if !app.ProbeEnabled {
 		progress(100, PhaseDone)
 		logf("ok", "部署完成")
@@ -337,6 +350,9 @@ func Run(ctx context.Context, opt Options) Result {
 		JarName: jarBase,
 		URL:     app.ProbeURL,
 		LogFile: app.ProbeLog,
+		LogPath: logPath,
+		LogSize: logSize,
+		Port:    app.ProbePort,
 		Log:     log,
 	})
 	if !pr.Alive {
@@ -359,7 +375,7 @@ func Run(ctx context.Context, opt Options) Result {
 
 	progress(100, PhaseDone)
 	logf("ok", "部署完成")
-	return Result{OK: true, Phase: PhaseDone, StartupMs: pr.StartupMs, StartupSource: pr.Source}
+	return Result{OK: true, Phase: PhaseDone, StartupMs: pr.StartupMs, StartupSource: pr.Source, StartupPort: pr.Port}
 }
 
 func fail(log Logger, progress Progress, phase, format string, a ...any) Result {

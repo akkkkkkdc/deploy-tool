@@ -31,6 +31,8 @@ export interface AppItem {
   probeUrl: string
   /** 启动日志文件名（可选，相对远端部署目录）。 */
   probeLog: string
+  /** 服务端口（可选）。填了探活就优先按这个端口有没有开始监听判定就绪。 */
+  probePort: number
 }
 
 export interface Settings {
