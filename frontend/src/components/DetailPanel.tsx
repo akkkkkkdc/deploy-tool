@@ -180,8 +180,7 @@ export default function DetailPanel(p: Props) {
               <span className="muted">
                 已开启（最多 5 次 / 间隔 30 秒）
                 {a.probePort > 0 && ` · 服务端口 ${a.probePort}`}
-                {a.probeUrl && ` · 健康检查 ${a.probeUrl}`}
-                {' · 端口开始监听 / 健康检查通过 / 日志自报启动完成'}
+                {' · 等这个 jar 的端口开始监听'}
               </span>
             ) : (
               <span className="muted">未开启</span>

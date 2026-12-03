@@ -23,8 +23,6 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
   const [localPath, setLocalPath] = useState(app?.localProjectPath ?? '')
   const [serverPath, setServerPath] = useState(app?.serverPath ?? '')
   const [probeEnabled, setProbeEnabled] = useState(app?.probeEnabled ?? true)
-  const [probeUrl, setProbeUrl] = useState(app?.probeUrl ?? '')
-  const [probeLog, setProbeLog] = useState(app?.probeLog ?? '')
   const [probePort, setProbePort] = useState(app?.probePort ? String(app.probePort) : '')
   const [serverId, setServerId] = useState<number>(
     app?.serverId ?? presetServerId ?? servers[0]?.id ?? 0,
@@ -74,8 +72,10 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
         username: '',
         serverPath: serverPath.trim(),
         probeEnabled,
-        probeUrl: probeUrl.trim(),
-        probeLog: probeLog.trim(),
+        // 健康检查 URL / 启动日志文件这两个旧字段界面里不再提供，
+        // 但老配置里可能已经有值 —— 原样带回去，别给人悄悄抹掉。
+        probeUrl: app?.probeUrl ?? '',
+        probeLog: app?.probeLog ?? '',
         probePort: Number(probePort) || 0,
       })
       onSaved()
@@ -245,59 +245,27 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
               <span>部署后等待应用真正启动（启动探活）</span>
             </label>
             <span className="hint">
-              启动脚本跑完不代表应用起来了。开启后会继续探测：最多 5 次、每次间隔
-              30 秒，一旦确认起来就立即结束并记录启动耗时；起不来会把远端启动日志
-              打印到部署日志里。
+              启动脚本跑完不代表应用起来了。开启后会盯着这个 jar 的服务端口，
+              等它真正开始监听才算启动成功；最多 5 次、每次间隔 30 秒。
+              起不来会说明还在等什么。
             </span>
           </div>
 
           {probeEnabled && (
-            <>
-              <div className="field">
-                <label htmlFor="app-probe-port">服务端口（可选）</label>
-                <input
-                  id="app-probe-port"
-                  className="input"
-                  value={probePort}
-                  placeholder="8080"
-                  inputMode="numeric"
-                  onChange={(e) => setProbePort(e.target.value.replace(/[^\d]/g, ''))}
-                />
-                <span className="hint">
-                  填了就按「这个端口有没有开始监听」判定应用是否就绪。
-                  留空则自动找：先看日志里应用自报的端口，再看这个 jar 进程实际持有的端口。
-                </span>
-              </div>
-
-              <div className="field">
-                <label htmlFor="app-probe-url">健康检查 URL（可选）</label>
-                <input
-                  id="app-probe-url"
-                  className="input"
-                  value={probeUrl}
-                  placeholder="http://127.0.0.1:8080/actuator/health"
-                  onChange={(e) => setProbeUrl(e.target.value)}
-                />
-                <span className="hint">
-                  填了就多一路判定：能返回 2xx/3xx 就确认应用真的可用了。
-                </span>
-              </div>
-
-              <div className="field">
-                <label htmlFor="app-probe-log">启动日志文件（可选）</label>
-                <input
-                  id="app-probe-log"
-                  className="input"
-                  value={probeLog}
-                  placeholder="nohup.out 或 app.log"
-                  onChange={(e) => setProbeLog(e.target.value)}
-                />
-                <span className="hint">
-                  留空则自动取远端目录里最近修改的 .log / nohup.out。日志里若写着
-                  「Started X in 12.3 seconds」，就能读出应用自己的启动耗时。
-                </span>
-              </div>
-            </>
+            <div className="field">
+              <label htmlFor="app-probe-port">服务端口（可选）</label>
+              <input
+                id="app-probe-port"
+                className="input"
+                value={probePort}
+                placeholder="8080"
+                inputMode="numeric"
+                onChange={(e) => setProbePort(e.target.value.replace(/[^\d]/g, ''))}
+              />
+              <span className="hint">
+                填了就只认这个端口。留空则自动找 —— 从这个 jar 进程实际监听的端口里认。
+              </span>
+            </div>
           )}
         </div>
       </div>

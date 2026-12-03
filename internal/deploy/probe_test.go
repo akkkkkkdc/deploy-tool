@@ -293,6 +293,60 @@ func TestProbeCommandLogOffset(t *testing.T) {
 	}
 }
 
+// TestListeningPortPrefersResponsive 一个进程可能同时监听好几个端口
+// （业务端口 + 管理端口 + 随机端口），要挑**真的回过 HTTP** 的那个。
+func TestListeningPortPrefersResponsive(t *testing.T) {
+	one := probeOnceResult{
+		ports: []portState{
+			{Port: 40403, Listening: true, HTTP: "-"},
+			{Port: 9500, Listening: true, HTTP: "200"},
+			{Port: 9090, Listening: true, HTTP: "000"},
+		},
+	}
+	if got := one.listeningPort(); got != 9500 {
+		t.Fatalf("应当挑能响应 HTTP 的端口 9500，实际 %d", got)
+	}
+}
+
+// TestListeningPortFallsBackToFirstListening 全都不回 HTTP 时，
+// 照样算就绪（socket 已经 LISTEN），挑第一个在监听的。
+func TestListeningPortFallsBackToFirstListening(t *testing.T) {
+	one := probeOnceResult{
+		ports: []portState{
+			{Port: 40403, Listening: true, HTTP: "-"},
+			{Port: 9500, Listening: true, HTTP: "000"},
+		},
+	}
+	if got := one.listeningPort(); got != 40403 {
+		t.Fatalf("应当退回第一个在监听的端口 40403，实际 %d", got)
+	}
+	alive, _, _, source := judge(one)
+	if !alive {
+		t.Fatal("端口在监听就算就绪，不该要求 HTTP 必须有响应")
+	}
+	if source != "port" {
+		t.Fatalf("判定来源应当是 port，实际 %q", source)
+	}
+}
+
+// TestProbeCommandMatchesByCwd 同一台机器上多个应用用**同一个 jar 名**时
+// （用户库里 id32 / id34 就是这样），光按 jar 名找进程会认错人。
+// 所以要优先按「进程工作目录 = 远端部署目录」精确匹配。
+func TestProbeCommandMatchesByCwd(t *testing.T) {
+	cmd := probeCommand(ProbeOptions{
+		Dir:     "/home/wuyuan/server/shuangdi-imaster",
+		JarName: "industry-0.0.1-SNAPSHOT.jar",
+	})
+	for _, want := range []string{
+		`readlink "$_d/cwd"`,
+		`[ "$_cwd" = "$_dir" ]`,
+	} {
+		if !strings.Contains(cmd, want) {
+			t.Fatalf("探活命令缺少 %q：\n%s", want, cmd)
+		}
+	}
+}
+
 // TestWaitingForHint 没就绪时的提示要说清楚在等什么。
 func TestWaitingForHint(t *testing.T) {
 	one := probeOnceResult{

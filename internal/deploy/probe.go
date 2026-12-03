@@ -287,8 +287,27 @@ type probeOnceResult struct {
 	logTail []string
 }
 
-// listeningPort 第一个在监听的端口。
+// responds 这个端口有没有真的回过 HTTP。
+// 没装 curl / wget 时无从知道，返回 false。
+func (p portState) responds() bool {
+	switch p.HTTP {
+	case "", "-", "000", "NOCURL":
+		return false
+	}
+	return true
+}
+
+// listeningPort 在监听的端口。
+//
+// 一个进程可能同时监听好几个端口（业务端口 + 管理端口 + 随机端口）。
+// 优先挑**真的回过 HTTP** 的那个 —— 那才是应用对外服务的那个。
+// 全都不回 HTTP 也照样算就绪：socket 已经 LISTEN，说明应用起来了。
 func (r probeOnceResult) listeningPort() int {
+	for _, p := range r.ports {
+		if p.Listening && p.responds() {
+			return p.Port
+		}
+	}
 	for _, p := range r.ports {
 		if p.Listening {
 			return p.Port
@@ -442,13 +461,21 @@ _jar=@JAR@
 _logpath=@LOGPATH@
 echo '__PID__'
 _pid=""
+_pid_any=""
 for _d in /proc/[0-9]*; do
   _c=$(cat "$_d/comm" 2>/dev/null)
   case "$_c" in java*) ;; *) continue ;; esac
-  if tr '\0' ' ' < "$_d/cmdline" 2>/dev/null | grep -qF -- "$_jar"; then _pid=${_d#/proc/}; break; fi
+  if tr '\0' ' ' < "$_d/cmdline" 2>/dev/null | grep -qF -- "$_jar"; then
+    [ -z "$_pid_any" ] && _pid_any=${_d#/proc/}
+    _cwd=$(readlink "$_d/cwd" 2>/dev/null)
+    if [ -n "$_cwd" ] && [ "$_cwd" = "$_dir" ]; then _pid=${_d#/proc/}; break; fi
+  fi
 done
 if [ -z "$_pid" ]; then
-  _pid=$(ps -eo pid=,comm=,args= 2>/dev/null | awk -v j="$_jar" '$2 ~ /java/ && index($0,j) {print $1}' | head -1)
+  _pid="$_pid_any"
+  if [ -z "$_pid" ]; then
+    _pid=$(ps -eo pid=,comm=,args= 2>/dev/null | awk -v j="$_jar" '$2 ~ /java/ && index($0,j) {print $1}' | head -1)
+  fi
 fi
 echo "$_pid"
 
