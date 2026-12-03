@@ -76,6 +76,9 @@ type Result struct {
 	// StartupMs 从启动脚本执行完到探活确认应用起来的耗时（毫秒）。
 	// 没做探活或探活没通过时为 0。
 	StartupMs int64
+	// StartupSource 探活的判定来源：log / http / process。
+	// 只有 log 表示是应用自己在日志里报告了启动完成（那个耗时才准确）。
+	StartupSource string
 }
 
 // Run 执行部署流程。
@@ -322,7 +325,7 @@ func Run(ctx context.Context, opt Options) Result {
 
 	progress(100, PhaseDone)
 	logf("ok", "部署完成")
-	return Result{OK: true, Phase: PhaseDone, StartupMs: pr.StartupMs}
+	return Result{OK: true, Phase: PhaseDone, StartupMs: pr.StartupMs, StartupSource: pr.Source}
 }
 
 func fail(log Logger, progress Progress, phase, format string, a ...any) Result {

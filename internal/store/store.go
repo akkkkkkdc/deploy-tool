@@ -631,6 +631,25 @@ func (s *Store) SaveApp(a App) (int, error) {
 	return int(id), nil
 }
 
+// SetAppProbe 单独开关某个应用的启动探活。
+//
+// 单独开一个接口，而不是让前端拿整个应用对象回存 —— 后者会把这个应用
+// 其它字段一起覆盖掉，别处刚改过的配置就丢了。
+func (s *Store) SetAppProbe(appID int, enabled bool) error {
+	v := 0
+	if enabled {
+		v = 1
+	}
+	res, err := s.db.Exec(`UPDATE apps SET probe_enabled=? WHERE id=?`, v, appID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("应用不存在：%d", appID)
+	}
+	return nil
+}
+
 // DeleteApp 删除应用。
 func (s *Store) DeleteApp(id int) error {
 	_, err := s.db.Exec(`DELETE FROM apps WHERE id=?`, id)

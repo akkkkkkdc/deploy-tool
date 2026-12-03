@@ -14,9 +14,12 @@ func TestJudgeLogStarted(t *testing.T) {
 			"2026-12-03 10:00:12 INFO  ... Started ApplicationName in 12.345 seconds",
 		},
 	}
-	alive, reason, text := judge(one)
+	alive, reason, text, source := judge(one)
 	if !alive {
 		t.Fatalf("日志确认启动完成时应当判定为已启动，实际 reason=%q", reason)
+	}
+	if source != "log" {
+		t.Fatalf("日志判定的来源应当是 log，实际 %q", source)
 	}
 	if text == "" {
 		t.Fatal("应当读出日志里的启动耗时描述")
@@ -30,9 +33,12 @@ func TestJudgeLogStarted(t *testing.T) {
 // TestJudgeHTTP 健康检查返回 2xx 判定为已启动。
 func TestJudgeHTTP(t *testing.T) {
 	one := probeOnceResult{http: "200"}
-	alive, reason, _ := judge(one)
+	alive, reason, _, source := judge(one)
 	if !alive {
 		t.Fatalf("健康检查 200 应当判定为已启动，实际 reason=%q", reason)
+	}
+	if source != "http" {
+		t.Fatalf("健康检查判定的来源应当是 http，实际 %q", source)
 	}
 	if !strings.Contains(reason, "200") {
 		t.Fatalf("判定依据里应当带上状态码: %q", reason)
@@ -43,16 +49,19 @@ func TestJudgeHTTP(t *testing.T) {
 // （进程兜底），不能因为健康检查没配好就判定失败。
 func TestJudgeHTTPFailureFallsBackToProcess(t *testing.T) {
 	one := probeOnceResult{http: "500", proc: "root 123 java -jar app.jar"}
-	alive, reason, _ := judge(one)
+	alive, reason, _, source := judge(one)
 	if !alive {
 		t.Fatalf("进程存在时应当判定为已启动，实际 reason=%q", reason)
+	}
+	if source != "process" {
+		t.Fatalf("健康检查失败后应当退回进程判定，实际来源 %q", source)
 	}
 }
 
 // TestJudgeNoCurlFallback 远端没有 curl 时（NOCURL）不应误判为已启动。
 func TestJudgeNoCurlFallback(t *testing.T) {
 	one := probeOnceResult{http: "NOCURL"}
-	alive, _, _ := judge(one)
+	alive, _, _, _ := judge(one)
 	if alive {
 		t.Fatal("没有 curl 且没有进程时不应判定为已启动")
 	}
@@ -61,15 +70,18 @@ func TestJudgeNoCurlFallback(t *testing.T) {
 // TestJudgeProcess 进程存在即判定为已启动（零配置兜底）。
 func TestJudgeProcess(t *testing.T) {
 	one := probeOnceResult{proc: "root 123 java -jar industry-0.0.1-SNAPSHOT.jar"}
-	alive, reason, _ := judge(one)
+	alive, reason, _, source := judge(one)
 	if !alive {
 		t.Fatalf("进程存在时应当判定为已启动，实际 reason=%q", reason)
+	}
+	if source != "process" {
+		t.Fatalf("进程判定的来源应当是 process，实际 %q", source)
 	}
 }
 
 // TestJudgeNotAlive 什么都没抓到时判定为未启动。
 func TestJudgeNotAlive(t *testing.T) {
-	alive, reason, _ := judge(probeOnceResult{})
+	alive, reason, _, _ := judge(probeOnceResult{})
 	if alive {
 		t.Fatal("什么都没有时不应判定为已启动")
 	}

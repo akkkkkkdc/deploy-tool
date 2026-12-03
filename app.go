@@ -177,6 +177,17 @@ func (a *App) SaveApp(ap store.App) (int, error) {
 	return st.SaveApp(ap)
 }
 
+// SetAppProbe 开关某个应用的启动探活。
+//
+// 控制台右上角有个探活开关，点一下就切这个 —— 不用去应用配置里翻。
+func (a *App) SetAppProbe(appID int, enabled bool) error {
+	st, err := a.requireStore()
+	if err != nil {
+		return err
+	}
+	return st.SetAppProbe(appID, enabled)
+}
+
 // DeleteApp 删除应用。
 func (a *App) DeleteApp(id int) error {
 	st, err := a.requireStore()
@@ -382,6 +393,9 @@ type DeployDoneEvent struct {
 	DurationMs int64 `json:"durationMs"`
 	// StartupMs 从启动脚本执行完到探活确认应用起来的耗时（毫秒）。
 	StartupMs int64 `json:"startupMs"`
+	// StartupSource 探活判定来源：log / http / process。
+	// 只有 log 说明那个耗时是应用自报的真实启动耗时。
+	StartupSource string `json:"startupSource"`
 }
 
 // StartDeploy 启动一次部署（异步）。
@@ -482,11 +496,12 @@ func (a *App) StartDeploy(appID int) error {
 		st.AddHistory(ap.ID, ap.Name, ap.JarName, ap.IP, status, durationMs, result.StartupMs)
 
 		runtime.EventsEmit(a.ctx, "deploy:done", DeployDoneEvent{
-			OK:         result.OK,
-			Error:      result.Err,
-			Phase:      result.Phase,
-			DurationMs: durationMs,
-			StartupMs:  result.StartupMs,
+			OK:            result.OK,
+			Error:         result.Err,
+			Phase:         result.Phase,
+			DurationMs:    durationMs,
+			StartupMs:     result.StartupMs,
+			StartupSource: result.StartupSource,
 		})
 	}()
 

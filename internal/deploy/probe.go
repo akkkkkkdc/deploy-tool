@@ -50,6 +50,12 @@ type ProbeResult struct {
 	Attempts int
 	// Reason 判定依据（给人看的一句话）。
 	Reason string
+	// Source 判定来源：log / http / process。
+	//
+	// 只有 log（应用自己在日志里报告了启动完成）这一层能给出**真实**的启动耗时；
+	// http 与 process 只能说明"它已经起来了"，那一刻离真正的启动完成可能还差很远
+	// （脚本一返回进程就存在是常事）。
+	Source string
 	// LogTail 远端日志尾部，失败时打出来给用户看。
 	LogTail []string
 	// LogStartupText 从日志里读到的启动耗时描述。
@@ -118,15 +124,18 @@ func Probe(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) ProbeResult {
 		one := probeOnce(conn, opt)
 		res.Attempts = attempt
 
-		alive, reason, startupText := judge(one)
+		alive, reason, startupText, source := judge(one)
 		if alive {
 			res.Alive = true
 			res.StartupMs = time.Since(started).Milliseconds()
 			res.Reason = reason
+			res.Source = source
 			res.LogStartupText = startupText
 			logf("ok", "  探活通过（第 %d/%d 次）：%s", attempt, maxAttempts, reason)
 			if secs := startupSeconds(startupText); secs > 0 {
 				logf("ok", "  应用自身报告的启动耗时：%.1f 秒", secs)
+			} else {
+				logf("info", "  说明：本次是按「%s」判定就绪的，不是应用自报的启动耗时", sourceText(source))
 			}
 			return res
 		}
@@ -152,25 +161,41 @@ func Probe(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) ProbeResult {
 	return res
 }
 
-// judge 对一次探活的结果做判定，返回「是否已启动 / 判定依据 / 日志里的启动耗时描述」。
+// judge 对一次探活的结果做判定。
+//
+// 返回：是否已启动 / 判定依据 / 日志里的启动耗时描述 / 判定来源。
 //
 // 判定从强到弱：日志关键字 > 健康检查 > 进程存在。
-func judge(one probeOnceResult) (alive bool, reason string, startupText string) {
+func judge(one probeOnceResult) (alive bool, reason string, startupText string, source string) {
 	// ① 日志里有启动完成关键字 —— 最强，还能顺带给出精确的启动耗时。
 	if m := startedRe.FindStringSubmatch(strings.Join(one.logTail, "\n")); m != nil {
-		return true, fmt.Sprintf("日志确认启动完成：%s", m[0]), m[0]
+		return true, fmt.Sprintf("日志确认启动完成：%s", m[0]), m[0], "log"
 	}
 	// ② 健康检查 URL 可用。
 	if one.http != "" && one.http != "NOCURL" && one.http != "000" {
 		if code, err := strconv.Atoi(one.http); err == nil && code >= 200 && code < 400 {
-			return true, fmt.Sprintf("健康检查返回 %d", code), ""
+			return true, fmt.Sprintf("健康检查返回 %d", code), "", "http"
 		}
 	}
 	// ③ 进程存在（零配置兜底）。
 	if strings.TrimSpace(one.proc) != "" {
-		return true, "远端进程已存在", ""
+		return true, "远端进程已存在", "", "process"
 	}
-	return false, "应用进程尚未出现", ""
+	return false, "应用进程尚未出现", "", ""
+}
+
+// sourceText 把判定来源翻译成人话。
+func sourceText(source string) string {
+	switch source {
+	case "log":
+		return "日志自报"
+	case "http":
+		return "健康检查"
+	case "process":
+		return "进程存在"
+	default:
+		return "未知方式"
+	}
 }
 
 // startupSeconds 从「Started X in 12.3 seconds」里解析出秒数。

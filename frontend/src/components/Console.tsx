@@ -48,6 +48,16 @@ interface Props {
   hasApp: boolean
   /** 当前应用是否开了启动探活（决定步骤条要不要显示第 7 步）。 */
   hasProbe: boolean
+  /** 探活开关的当前状态（控制台右上角那个按钮）。 */
+  probeEnabled: boolean
+  /** 点击切换当前应用的启动探活开关。 */
+  onToggleProbe: () => void
+  /**
+   * 探活是通过哪一层判定通过的：
+   * log = 日志里应用自报的启动完成（最准）/ http = 健康检查 / process = 进程存在。
+   * 只有 log 这一层能给出真实的启动耗时，另外两层只能说明"它已经起来了"。
+   */
+  startupSource: string
   /** 本次部署总耗时（毫秒），从点击「部署」算起。 */
   durationMs: number
   /** 本次启动耗时（毫秒），从启动脚本执行完算起。 */
@@ -142,10 +152,29 @@ export default function Console(p: Props) {
         {!running && p.durationMs > 0 && (
           <span className="phase-cost">
             总耗时 {fmtDuration(p.durationMs)}
-            {p.startupMs > 0 && ` · 启动 ${fmtDuration(p.startupMs)}`}
+            {p.startupMs > 0 &&
+              (p.startupSource === 'log'
+                ? ` · 启动 ${fmtDuration(p.startupMs)}`
+                : ' · 应用已就绪')}
           </span>
         )}
         <span className="spacer" />
+        <button
+          className={'btn btn-sm probe-toggle' + (p.probeEnabled ? ' on' : '')}
+          onClick={p.onToggleProbe}
+          disabled={!p.hasApp || running}
+          aria-pressed={p.probeEnabled}
+          title={
+            !p.hasApp
+              ? '先选中一个应用才能切换探活'
+              : p.probeEnabled
+                ? '启动探活已开启：脚本执行完会继续等待应用真正启动。点击关闭'
+                : '启动探活已关闭：脚本执行完即视为部署完成。点击开启'
+          }
+        >
+          <span className="probe-dot" />
+          探活
+        </button>
         <button className="btn btn-sm" onClick={copyAll} disabled={logs.length === 0}>
           <IconCopy size={13} />
           复制

@@ -47,6 +47,9 @@ export const API = {
   listApps: () => backend().ListApps() as Promise<AppItem[]>,
   saveApp: (a: AppItem) => backend().SaveApp(a) as Promise<number>,
   deleteApp: (id: number) => backend().DeleteApp(id) as Promise<void>,
+  /** 单独开关某个应用的启动探活（不覆盖其它配置）。 */
+  setAppProbe: (appId: number, enabled: boolean) =>
+    backend().SetAppProbe(appId, enabled) as Promise<void>,
   moveApp: (appId: number, serverId: number) =>
     backend().MoveApp(appId, serverId) as Promise<void>,
   copyApp: (id: number) => backend().CopyApp(id) as Promise<AppItem>,

@@ -2041,3 +2041,44 @@ mark.hit {
   padding-top: 12px;
   border-top: 1px solid var(--border);
 }
+
+/* ── 控制台右上角的探活开关 ───────────────────────────────
+   点一下就切换「当前应用」是否做启动探活，切换后立刻落库：
+   步骤条随之增减（第 7 步「探活」出现 / 消失），下次部署的日志编号
+   也跟着变成 /7 或 /6。 */
+
+.probe-toggle {
+  gap: 6px;
+  color: var(--text-3);
+}
+
+.probe-toggle:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.probe-toggle.on {
+  color: var(--ok);
+  border-color: rgba(63, 185, 80, 0.42);
+}
+
+.probe-toggle.on:hover:not(:disabled) {
+  color: #7ee08b;
+}
+
+.probe-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+
+.probe-toggle.on .probe-dot {
+  background: var(--ok);
+  box-shadow: 0 0 0 2px rgba(63, 185, 80, 0.18);
+}
+
+.probe-toggle:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

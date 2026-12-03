@@ -69,6 +69,8 @@ export default function App() {
   // 本次部署耗时：总耗时（点击部署 → 结束）与启动耗时（脚本跑完 → 探活通过）
   const [durationMs, setDurationMs] = useState(0)
   const [startupMs, setStartupMs] = useState(0)
+  // 探活的判定来源：log / http / process。只有 log 的启动耗时是应用自报的真实值。
+  const [startupSource, setStartupSource] = useState('')
 
   const [sidebarW, setSidebarW] = useState(SIDEBAR_DEFAULT)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -187,10 +189,12 @@ export default function App() {
         phase?: string
         durationMs?: number
         startupMs?: number
+        startupSource?: string
       }) => {
         setRunning(false)
         setDurationMs(e.durationMs ?? 0)
         setStartupMs(e.startupMs ?? 0)
+        setStartupSource(e.startupSource ?? '')
         if (e.ok) {
           // 全部步骤通过：步骤条停在「全绿」，不要重置回未开始
           setPct(100)
@@ -468,6 +472,29 @@ export default function App() {
     [selection, apps],
   )
 
+  /**
+   * 切换当前应用的启动探活开关（控制台右上角那个按钮）。
+   *
+   * 改完立刻落库并刷新：步骤条会随之增减（第 7 步「探活」出现 / 消失），
+   * 下次部署时后端读到的也是新值 —— 日志里的步骤编号也跟着变（/6 还是 /7）。
+   */
+  const toggleProbe = async () => {
+    if (!selectedApp) return
+    const next = !selectedApp.probeEnabled
+    try {
+      await API.setAppProbe(selectedApp.id, next)
+      await reload()
+      notify(
+        next
+          ? '已开启启动探活：部署后会继续等待应用真正启动'
+          : '已关闭启动探活：脚本执行完即视为部署完成',
+        'ok',
+      )
+    } catch (e) {
+      notify(`切换失败：${errText(e)}`, 'err')
+    }
+  }
+
   // ── 渲染 ──────────────────────────────────────────────────────────────────
 
   if (!booted) {
@@ -581,6 +608,9 @@ export default function App() {
             running={running}
             hasApp={!!selectedApp}
             hasProbe={!!selectedApp?.probeEnabled}
+            probeEnabled={!!selectedApp?.probeEnabled}
+            onToggleProbe={toggleProbe}
+            startupSource={startupSource}
             durationMs={durationMs}
             startupMs={startupMs}
             onClear={() => setLogs([])}
@@ -605,7 +635,7 @@ export default function App() {
             上次部署：{lastHistory.appName} · {lastHistory.deployedAt}
           </span>
         )}
-        <span className="status-item">v2.5 · Go + WebView2</span>
+        <span className="status-item">v2.6 · Go + WebView2</span>
       </footer>
 
       <Toasts items={toasts} onDismiss={dismissToast} />
