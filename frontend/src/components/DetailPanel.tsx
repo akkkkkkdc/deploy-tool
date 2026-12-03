@@ -174,6 +174,17 @@ export default function DetailPanel(p: Props) {
           </dd>
           <dt>脚本目录</dt>
           <dd className="mono">{scriptDir || <span className="muted">同远端部署目录</span>}</dd>
+          <dt>启动探活</dt>
+          <dd>
+            {a.probeEnabled ? (
+              <span className="muted">
+                已开启（最多 5 次 / 间隔 30 秒）
+                {a.probeUrl && ` · 健康检查 ${a.probeUrl}`}
+              </span>
+            ) : (
+              <span className="muted">未开启</span>
+            )}
+          </dd>
         </dl>
       </div>
 

@@ -378,6 +378,10 @@ type DeployDoneEvent struct {
 	// Phase 结束时的阶段。成功为 done，失败为卡住的那一步，
 	// 前端据此把步骤条停在正确的位置。
 	Phase string `json:"phase"`
+	// DurationMs 从点击「部署」到结束的总耗时（毫秒）。
+	DurationMs int64 `json:"durationMs"`
+	// StartupMs 从启动脚本执行完到探活确认应用起来的耗时（毫秒）。
+	StartupMs int64 `json:"startupMs"`
 }
 
 // StartDeploy 启动一次部署（异步）。
@@ -438,6 +442,9 @@ func (a *App) StartDeploy(appID int) error {
 
 	runtime.EventsEmit(a.ctx, "deploy:start", map[string]any{"appId": ap.ID, "appName": ap.Name})
 
+	// 点击「部署」的时刻 —— 用来算总耗时。
+	startedAt := time.Now()
+
 	go func() {
 		defer func() {
 			a.mu.Lock()
@@ -471,9 +478,16 @@ func (a *App) StartDeploy(appID int) error {
 				status = "cancelled"
 			}
 		}
-		st.AddHistory(ap.ID, ap.Name, ap.JarName, ap.IP, status)
+		durationMs := time.Since(startedAt).Milliseconds()
+		st.AddHistory(ap.ID, ap.Name, ap.JarName, ap.IP, status, durationMs, result.StartupMs)
 
-		runtime.EventsEmit(a.ctx, "deploy:done", DeployDoneEvent{OK: result.OK, Error: result.Err, Phase: result.Phase})
+		runtime.EventsEmit(a.ctx, "deploy:done", DeployDoneEvent{
+			OK:         result.OK,
+			Error:      result.Err,
+			Phase:      result.Phase,
+			DurationMs: durationMs,
+			StartupMs:  result.StartupMs,
+		})
 	}()
 
 	return nil

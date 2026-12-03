@@ -25,6 +25,12 @@ export interface AppItem {
   port: number
   username: string
   serverPath: string
+  /** 部署后是否做启动探活（等应用真正起来）。 */
+  probeEnabled: boolean
+  /** 健康检查地址（可选）。 */
+  probeUrl: string
+  /** 启动日志文件名（可选，相对远端部署目录）。 */
+  probeLog: string
 }
 
 export interface Settings {
@@ -41,7 +47,12 @@ export interface HistoryItem {
   jarName: string
   serverIp: string
   status: string
+  /** 部署完成时间（已由后端转成本地时区）。 */
   deployedAt: string
+  /** 从点击「部署」到结束的总耗时（毫秒）。 */
+  durationMs: number
+  /** 从启动脚本执行完到探活确认应用起来的耗时（毫秒）。 */
+  startupMs: number
 }
 
 export interface HostKey {

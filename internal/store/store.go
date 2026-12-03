@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"deploytool/internal/secrets"
 
@@ -49,6 +50,13 @@ type App struct {
 	// ServerPath 是**这个应用**在远端服务器上的部署目录（Jar 传到这里）。
 	// 旧模型把它放在服务器上，一台机器跑多个应用时表达不了，已下沉到应用。
 	ServerPath string `json:"serverPath"`
+	// ProbeEnabled 部署后是否做启动探活（等应用真正起来）。
+	ProbeEnabled bool   `json:"probeEnabled"`
+	// ProbeURL 健康检查地址（可选）。留空则只用进程探活。
+	ProbeURL string `json:"probeUrl"`
+	// ProbeLog 启动日志文件名（可选，相对远端部署目录）。
+	// 填了就能从日志里读出精确的启动耗时与失败原因。
+	ProbeLog  string `json:"probeLog"`
 	ServerName string `json:"serverName"`
 	IP         string `json:"ip"`
 	Port       int    `json:"port"`
@@ -65,13 +73,21 @@ type Settings struct {
 
 // HistoryItem 一条部署历史。
 type HistoryItem struct {
-	ID         int    `json:"id"`
-	AppID      int    `json:"appId"`
-	AppName    string `json:"appName"`
-	JarName    string `json:"jarName"`
-	ServerIP   string `json:"serverIp"`
-	Status     string `json:"status"`
+	ID       int    `json:"id"`
+	AppID    int    `json:"appId"`
+	AppName  string `json:"appName"`
+	JarName  string `json:"jarName"`
+	ServerIP string `json:"serverIp"`
+	Status   string `json:"status"`
+	// DeployedAt 部署完成时间，**已转成本地时区**。
+	// 库里存的是 UTC（SQLite CURRENT_TIMESTAMP 就是 UTC），
+	// 直接显示会比真实时间早 8 小时。
 	DeployedAt string `json:"deployedAt"`
+	// DurationMs 从点击「部署」到结束的总耗时（毫秒）。
+	DurationMs int64 `json:"durationMs"`
+	// StartupMs 从启动脚本执行完到探活确认应用起来（毫秒）。
+	// 没有探活或探活未通过时为 0。
+	StartupMs int64 `json:"startupMs"`
 }
 
 // HostKey 记录一台服务器的主机密钥指纹（TOFU 信任模型）。
@@ -197,6 +213,9 @@ func (s *Store) migrate() error {
 			local_project_path TEXT DEFAULT '',
 			script_args TEXT DEFAULT 'restart',
 			server_path TEXT DEFAULT '',
+			probe_enabled INTEGER DEFAULT 1,
+			probe_url TEXT DEFAULT '',
+			probe_log TEXT DEFAULT '',
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 			FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
 		)`,
@@ -211,7 +230,9 @@ func (s *Store) migrate() error {
 			jar_name TEXT,
 			server_ip TEXT,
 			status TEXT,
-			deployed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+			deployed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+			duration_ms INTEGER DEFAULT 0,
+			startup_ms INTEGER DEFAULT 0
 		)`,
 		`CREATE TABLE IF NOT EXISTS host_keys (
 			host TEXT NOT NULL,
@@ -245,6 +266,11 @@ func (s *Store) migrate() error {
 		{"apps", "maven_module", "TEXT DEFAULT ''"},
 		{"apps", "local_project_path", "TEXT DEFAULT ''"},
 		{"apps", "server_path", "TEXT DEFAULT ''"},
+		{"apps", "probe_enabled", "INTEGER DEFAULT 1"},
+		{"apps", "probe_url", "TEXT DEFAULT ''"},
+		{"apps", "probe_log", "TEXT DEFAULT ''"},
+		{"deploy_history", "duration_ms", "INTEGER DEFAULT 0"},
+		{"deploy_history", "startup_ms", "INTEGER DEFAULT 0"},
 	}
 	for _, c := range cols {
 		has, err := s.hasColumn(c.table, c.column)
@@ -535,6 +561,7 @@ func (s *Store) ListApps() ([]App, error) {
 	rows, err := s.db.Query(`SELECT a.id, a.server_id, a.name, a.jar_name, a.sh_name,
 		COALESCE(a.sh_path,''), COALESCE(a.maven_module,''), COALESCE(a.local_project_path,''),
 		COALESCE(a.script_args,'restart'), COALESCE(a.server_path,''),
+		COALESCE(a.probe_enabled,1), COALESCE(a.probe_url,''), COALESCE(a.probe_log,''),
 		s.name, s.ip, s.port, s.username
 		FROM apps a JOIN servers s ON a.server_id = s.id ORDER BY a.id`)
 	if err != nil {
@@ -546,6 +573,7 @@ func (s *Store) ListApps() ([]App, error) {
 		var v App
 		if err := rows.Scan(&v.ID, &v.ServerID, &v.Name, &v.JarName, &v.ShName,
 			&v.ShPath, &v.MavenModule, &v.LocalProjectPath, &v.ScriptArgs, &v.ServerPath,
+			&v.ProbeEnabled, &v.ProbeURL, &v.ProbeLog,
 			&v.ServerName, &v.IP, &v.Port, &v.Username); err != nil {
 			return nil, err
 		}
@@ -560,10 +588,12 @@ func (s *Store) GetApp(id int) (App, error) {
 	err := s.db.QueryRow(`SELECT a.id, a.server_id, a.name, a.jar_name, a.sh_name,
 		COALESCE(a.sh_path,''), COALESCE(a.maven_module,''), COALESCE(a.local_project_path,''),
 		COALESCE(a.script_args,'restart'), COALESCE(a.server_path,''),
+		COALESCE(a.probe_enabled,1), COALESCE(a.probe_url,''), COALESCE(a.probe_log,''),
 		s.name, s.ip, s.port, s.username
 		FROM apps a JOIN servers s ON a.server_id = s.id WHERE a.id=?`, id).
 		Scan(&v.ID, &v.ServerID, &v.Name, &v.JarName, &v.ShName,
 			&v.ShPath, &v.MavenModule, &v.LocalProjectPath, &v.ScriptArgs, &v.ServerPath,
+			&v.ProbeEnabled, &v.ProbeURL, &v.ProbeLog,
 			&v.ServerName, &v.IP, &v.Port, &v.Username)
 	return v, err
 }
@@ -574,16 +604,23 @@ func (s *Store) SaveApp(a App) (int, error) {
 	if a.ScriptArgs == "" {
 		args[1] = "restart"
 	}
+	probe := 0
+	if a.ProbeEnabled {
+		probe = 1
+	}
 	if a.ID > 0 {
 		_, err := s.db.Exec(`UPDATE apps SET server_id=?, name=?, jar_name=?, sh_name=?,
-			sh_path=?, script_args=?, maven_module=?, local_project_path=?, server_path=? WHERE id=?`,
+			sh_path=?, script_args=?, maven_module=?, local_project_path=?, server_path=?,
+			probe_enabled=?, probe_url=?, probe_log=? WHERE id=?`,
 			a.ServerID, a.Name, a.JarName, a.ShName,
-			args[0], args[1], args[2], args[3], args[4], a.ID)
+			args[0], args[1], args[2], args[3], args[4],
+			probe, a.ProbeURL, a.ProbeLog, a.ID)
 		return a.ID, err
 	}
-	res, err := s.db.Exec(`INSERT INTO apps (server_id, name, jar_name, sh_name, sh_path, script_args, maven_module, local_project_path, server_path)
-		VALUES (?,?,?,?,?,?,?,?,?)`,
-		a.ServerID, a.Name, a.JarName, a.ShName, args[0], args[1], args[2], args[3], args[4])
+	res, err := s.db.Exec(`INSERT INTO apps (server_id, name, jar_name, sh_name, sh_path, script_args, maven_module, local_project_path, server_path, probe_enabled, probe_url, probe_log)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.ServerID, a.Name, a.JarName, a.ShName, args[0], args[1], args[2], args[3], args[4],
+		probe, a.ProbeURL, a.ProbeLog)
 	if err != nil {
 		return 0, err
 	}
@@ -647,7 +684,8 @@ func (s *Store) ListHistory(limit int) ([]HistoryItem, error) {
 		limit = 20
 	}
 	rows, err := s.db.Query(`SELECT id, COALESCE(app_id,0), COALESCE(app_name,''), COALESCE(jar_name,''),
-		COALESCE(server_ip,''), COALESCE(status,''), COALESCE(deployed_at,'')
+		COALESCE(server_ip,''), COALESCE(status,''), COALESCE(deployed_at,''),
+		COALESCE(duration_ms,0), COALESCE(startup_ms,0)
 		FROM deploy_history ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -656,18 +694,50 @@ func (s *Store) ListHistory(limit int) ([]HistoryItem, error) {
 	out := []HistoryItem{}
 	for rows.Next() {
 		var v HistoryItem
-		if err := rows.Scan(&v.ID, &v.AppID, &v.AppName, &v.JarName, &v.ServerIP, &v.Status, &v.DeployedAt); err != nil {
+		if err := rows.Scan(&v.ID, &v.AppID, &v.AppName, &v.JarName, &v.ServerIP, &v.Status, &v.DeployedAt,
+			&v.DurationMs, &v.StartupMs); err != nil {
 			return nil, err
 		}
+		v.DeployedAt = toLocalTime(v.DeployedAt)
 		out = append(out, v)
 	}
 	return out, rows.Err()
 }
 
+// toLocalTime 把库里存的时间转成本地时区显示。
+//
+// deploy_history.deployed_at 用的是 SQLite 的 CURRENT_TIMESTAMP，
+// 它返回的是 **UTC**（且不带时区标记）。直接显示会比真实时间早一个时差 ——
+// 东八区就是早 8 小时，看起来像"部署时间是凌晨三点"。
+//
+// 统一策略：**库里存 UTC，读出来转本地**。这样历史数据与新写入的数据
+// 语义一致，不需要再区分新老格式。
+func toLocalTime(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	layouts := []string{
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04:05.999999999",
+		time.RFC3339,
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			// time.Parse 对没有时区信息的格式按 UTC 解析 —— 正是我们要的。
+			return t.Local().Format("2006-01-02 15:04:05")
+		}
+	}
+	return s
+}
+
 // AddHistory 写入一条部署历史。
-func (s *Store) AddHistory(appID int, appName, jarName, serverIP, status string) {
-	_, _ = s.db.Exec(`INSERT INTO deploy_history (app_id, app_name, jar_name, server_ip, status)
-		VALUES (?,?,?,?,?)`, appID, appName, jarName, serverIP, status)
+//
+// durationMs 是从点击「部署」到结束的总耗时；startupMs 是启动脚本执行完
+// 到探活确认应用起来的耗时（没有探活时为 0）。
+func (s *Store) AddHistory(appID int, appName, jarName, serverIP, status string, durationMs, startupMs int64) {
+	_, _ = s.db.Exec(`INSERT INTO deploy_history (app_id, app_name, jar_name, server_ip, status, duration_ms, startup_ms)
+		VALUES (?,?,?,?,?,?,?)`, appID, appName, jarName, serverIP, status, durationMs, startupMs)
 }
 
 // ─── 主机密钥 ────────────────────────────────────────────────────────────────

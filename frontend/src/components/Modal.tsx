@@ -35,7 +35,12 @@ export default function Modal(p: Props) {
             {p.title}
             {p.sub && <span className="modal-sub"> {p.sub}</span>}
           </h2>
-          <button className="btn btn-ghost btn-sm btn-icon" onClick={p.onClose} title="关闭">
+          <button
+            className="btn btn-ghost btn-sm btn-icon"
+            onClick={p.onClose}
+            title="关闭"
+            aria-label="关闭"
+          >
             <IconX size={14} />
           </button>
         </div>

@@ -66,6 +66,9 @@ export default function App() {
   const [phaseState, setPhaseState] = useState<'idle' | 'running' | 'done' | 'failed'>('idle')
   const [running, setRunning] = useState(false)
   const [status, setStatus] = useState('正在启动…')
+  // 本次部署耗时：总耗时（点击部署 → 结束）与启动耗时（脚本跑完 → 探活通过）
+  const [durationMs, setDurationMs] = useState(0)
+  const [startupMs, setStartupMs] = useState(0)
 
   const [sidebarW, setSidebarW] = useState(SIDEBAR_DEFAULT)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -171,25 +174,38 @@ export default function App() {
       setPct(0)
       setPhase('connect')
       setPhaseState('running')
+      setDurationMs(0)
+      setStartupMs(0)
       setStatus(`正在部署 ${e.appName}…`)
     })
 
-    const offDone = onEvent('deploy:done', (e: { ok: boolean; error: string; phase?: string }) => {
-      setRunning(false)
-      if (e.ok) {
-        // 全部步骤通过：步骤条停在「全绿」，不要重置回未开始
-        setPct(100)
-        setPhase('done')
-        setPhaseState('done')
-        setStatus('部署完成')
-      } else {
-        // 失败：停在出错的那一步，把该步标红
-        if (e.phase) setPhase(e.phase)
-        setPhaseState('failed')
-        setStatus(`部署失败：${e.error}`)
-      }
-      API.listHistory(12).then(setHistory).catch(() => undefined)
-    })
+    const offDone = onEvent(
+      'deploy:done',
+      (e: {
+        ok: boolean
+        error: string
+        phase?: string
+        durationMs?: number
+        startupMs?: number
+      }) => {
+        setRunning(false)
+        setDurationMs(e.durationMs ?? 0)
+        setStartupMs(e.startupMs ?? 0)
+        if (e.ok) {
+          // 全部步骤通过：步骤条停在「全绿」，不要重置回未开始
+          setPct(100)
+          setPhase('done')
+          setPhaseState('done')
+          setStatus('部署完成')
+        } else {
+          // 失败：停在出错的那一步，把该步标红
+          if (e.phase) setPhase(e.phase)
+          setPhaseState('failed')
+          setStatus(`部署失败：${e.error}`)
+        }
+        API.listHistory(12).then(setHistory).catch(() => undefined)
+      },
+    )
 
     return () => {
       offLog()
@@ -564,6 +580,9 @@ export default function App() {
             phaseState={phaseState}
             running={running}
             hasApp={!!selectedApp}
+            hasProbe={!!selectedApp?.probeEnabled}
+            durationMs={durationMs}
+            startupMs={startupMs}
             onClear={() => setLogs([])}
             onCancel={() =>
               API.cancelDeploy()
@@ -586,7 +605,7 @@ export default function App() {
             上次部署：{lastHistory.appName} · {lastHistory.deployedAt}
           </span>
         )}
-        <span className="status-item">v2.4 · Go + WebView2</span>
+        <span className="status-item">v2.5 · Go + WebView2</span>
       </footer>
 
       <Toasts items={toasts} onDismiss={dismissToast} />

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { API } from '../api'
 import type { HistoryItem } from '../types'
 import Modal from './Modal'
+import { fmtDuration } from './Console'
 
 const STATUS: Record<string, { text: string; cls: string }> = {
   success: { text: '成功', cls: 'badge-ok' },
@@ -31,6 +32,7 @@ export default function HistoryDialog({ onClose }: { onClose: () => void }) {
               <th>Jar</th>
               <th>服务器</th>
               <th>时间</th>
+              <th>耗时</th>
             </tr>
           </thead>
           <tbody>
@@ -45,6 +47,12 @@ export default function HistoryDialog({ onClose }: { onClose: () => void }) {
                   <td className="mono">{r.jarName}</td>
                   <td className="mono">{r.serverIp}</td>
                   <td className="mono">{r.deployedAt}</td>
+                  <td className="mono">
+                    <div>{fmtDuration(r.durationMs)}</div>
+                    {r.startupMs > 0 && (
+                      <div className="muted">启动 {fmtDuration(r.startupMs)}</div>
+                    )}
+                  </td>
                 </tr>
               )
             })}

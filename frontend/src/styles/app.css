@@ -2003,3 +2003,41 @@ mark.hit {
   background: var(--surface-3);
   color: var(--text);
 }
+
+/* ── 部署耗时 ─────────────────────────────────────────────
+   总耗时 = 点击「部署」→ 结束；启动耗时 = 脚本跑完 → 探活确认起来。 */
+
+.phase-cost {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ── 复选框行（应用配置里的探活开关） ───────────────────── */
+
+.field > .check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.check-row input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+/* 探活配置块：与上面的构建配置之间留一道分隔线 */
+.probe-block {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}

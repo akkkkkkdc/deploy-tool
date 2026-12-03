@@ -9,6 +9,7 @@
 //  6. 生成远程部署记录 deploy.txt
 //  7. 校验远程文件
 //  8. 执行启动脚本
+//  9. 启动探活（可选）：等应用真正起来，并测出启动耗时
 package deploy
 
 import (
@@ -38,8 +39,10 @@ const (
 	PhaseRecord   = "record"
 	PhaseVerify   = "verify"
 	PhaseScript   = "script"
-	PhaseDone     = "done"
-	PhaseFailed   = "failed"
+	// PhaseProbe 启动探活：等应用真正起来。
+	PhaseProbe = "probe"
+	PhaseDone  = "done"
+	PhaseFailed = "failed"
 )
 
 // Logger 输出一行日志。level 取值：info / cmd / ok / warn / err
@@ -70,6 +73,9 @@ type Result struct {
 	// Phase 失败时所处的步骤（如 maven / upload）。前端据此把步骤条上
 	// 对应的那一步标红，而不是整条重置成未开始的状态。
 	Phase string
+	// StartupMs 从启动脚本执行完到探活确认应用起来的耗时（毫秒）。
+	// 没做探活或探活没通过时为 0。
+	StartupMs int64
 }
 
 // Run 执行部署流程。
@@ -96,6 +102,12 @@ func Run(ctx context.Context, opt Options) Result {
 
 	logf := func(level, format string, a ...any) {
 		log(level, fmt.Sprintf(format, a...))
+	}
+
+	// 步骤总数：开了启动探活就多一步。
+	totalSteps := 6
+	if app.ProbeEnabled {
+		totalSteps = 7
 	}
 
 	// ── 1. 本地项目路径校验 ────────────────────────────────────────────────
@@ -130,7 +142,7 @@ func Run(ctx context.Context, opt Options) Result {
 		return cancelled(log, progress, curPhase)
 	}
 	progress(12, PhaseMaven)
-	logf("info", "[1/6] Maven 打包中 ...")
+	logf("info", "[1/%d] Maven 打包中 ...", totalSteps)
 
 	cmd, err := buildMavenCmd(ctx, opt.Settings, app.MavenModule)
 	if err != nil {
@@ -168,7 +180,7 @@ func Run(ctx context.Context, opt Options) Result {
 	if waitErr != nil {
 		return fail(log, progress, curPhase, "Maven 打包失败（退出码 %v）", waitErr)
 	}
-	logf("ok", "[1/6] Maven 打包完成")
+	logf("ok", "[1/%d] Maven 打包完成", totalSteps)
 
 	// ── 4. 定位 Jar ────────────────────────────────────────────────────────
 	progress(32, PhaseFindJar)
@@ -177,7 +189,7 @@ func Run(ctx context.Context, opt Options) Result {
 		return fail(log, progress, curPhase, "%s", err.Error())
 	}
 	jarBase := filepath.Base(jarPath)
-	logf("info", "[2/6] 找到 Jar：%s", jarPath)
+	logf("info", "[2/%d] 找到 Jar：%s", totalSteps, jarPath)
 
 	// ── 5. 上传 ────────────────────────────────────────────────────────────
 	if err := ctx.Err(); err != nil {
@@ -202,7 +214,7 @@ func Run(ctx context.Context, opt Options) Result {
 	if err != nil {
 		return fail(log, progress, curPhase, "读取 Jar 信息失败: %v", err)
 	}
-	logf("info", "[3/6] 上传 Jar（%s）到 %s ...", humanSize(jarInfo.Size()), remoteJar)
+	logf("info", "[3/%d] 上传 Jar（%s）到 %s ...", totalSteps, humanSize(jarInfo.Size()), remoteJar)
 
 	lastPct := -1
 	err = conn.Upload(jarPath, remoteJar, func(sent, total int64) {
@@ -219,7 +231,7 @@ func Run(ctx context.Context, opt Options) Result {
 	if err != nil {
 		return fail(log, progress, curPhase, "%s", err.Error())
 	}
-	logf("ok", "[3/6] Jar 上传完成")
+	logf("ok", "[3/%d] Jar 上传完成", totalSteps)
 
 	// ── 6. 生成远程部署记录 ────────────────────────────────────────────────
 	progress(60, PhaseRecord)
@@ -234,16 +246,16 @@ func Run(ctx context.Context, opt Options) Result {
 	if err := conn.WriteFile(scriptDir+"/deploy.txt", record); err != nil {
 		logf("warn", "写入远程部署记录失败（不影响部署继续）：%v", err)
 	} else {
-		logf("ok", "[4/6] 部署记录已生成")
+		logf("ok", "[4/%d] 部署记录已生成", totalSteps)
 	}
 
 	// ── 7. 校验远程文件 ────────────────────────────────────────────────────
 	progress(75, PhaseVerify)
 	out, err := conn.ExecCapture(fmt.Sprintf("ls -lh %s", shQuote(remoteJar)))
 	if err != nil || strings.TrimSpace(out) == "" {
-		logf("warn", "[5/6] 远程文件校验未通过（%v）", err)
+		logf("warn", "[5/%d] 远程文件校验未通过（%v）", totalSteps, err)
 	} else {
-		logf("ok", "[5/6] 服务器文件确认：%s", strings.TrimSpace(out))
+		logf("ok", "[5/%d] 服务器文件确认：%s", totalSteps, strings.TrimSpace(out))
 	}
 
 	// ── 8. 执行启动脚本 ────────────────────────────────────────────────────
@@ -251,7 +263,7 @@ func Run(ctx context.Context, opt Options) Result {
 		return cancelled(log, progress, curPhase)
 	}
 	progress(90, PhaseScript)
-	logf("info", "[6/6] 执行 %s %s ...", app.ShName, scriptArgs)
+	logf("info", "[6/%d] 执行 %s %s ...", totalSteps, app.ShName, scriptArgs)
 
 	scriptCmd := fmt.Sprintf("cd %s && sh %s %s", shQuote(scriptDir), shQuote(app.ShName), shQuote(scriptArgs))
 	fullCmd := fmt.Sprintf("bash -lc %s", shQuote(scriptCmd))
@@ -265,11 +277,52 @@ func Run(ctx context.Context, opt Options) Result {
 	if runErr != nil {
 		logf("warn", "脚本执行返回：%v", runErr)
 	}
-	logf("ok", "[6/6] 启动脚本执行完成")
+	logf("ok", "[6/%d] 启动脚本执行完成", totalSteps)
+
+	// ── 9. 启动探活 ────────────────────────────────────────────────────────
+	//
+	// 脚本跑完不代表应用起来了 —— Java 进程往往还要几十秒才真正就绪。
+	// 这里等它真的起来，顺便测出启动耗时；起不来就把远端日志打出来。
+	if !app.ProbeEnabled {
+		progress(100, PhaseDone)
+		logf("ok", "部署完成")
+		return Result{OK: true, Phase: PhaseDone}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return cancelled(log, progress, curPhase)
+	}
+	progress(95, PhaseProbe)
+	logf("info", "[7/%d] 等待应用启动（探活中）...", totalSteps)
+
+	pr := Probe(ctx, conn, ProbeOptions{
+		Dir:     scriptDir,
+		JarName: jarBase,
+		URL:     app.ProbeURL,
+		LogFile: app.ProbeLog,
+		Log:     log,
+	})
+	if !pr.Alive {
+		if len(pr.LogTail) > 0 {
+			logf("err", "远端启动日志（最后 %d 行）：", len(pr.LogTail))
+			for _, l := range pr.LogTail {
+				logf("err", "  %s", l)
+			}
+		}
+		return fail(log, progress, PhaseProbe,
+			"应用在 %d 次探活后仍未启动：%s（间隔 %s，最长等待约 %s）",
+			pr.Attempts, pr.Reason, DefaultProbeInterval,
+			time.Duration(pr.Attempts)*DefaultProbeInterval)
+	}
+
+	logf("ok", "[7/%d] 应用已启动，探活耗时 %.1f 秒", totalSteps, float64(pr.StartupMs)/1000)
+	if pr.LogStartupText != "" {
+		logf("ok", "  应用自报的启动耗时：%s", pr.LogStartupText)
+	}
 
 	progress(100, PhaseDone)
 	logf("ok", "部署完成")
-	return Result{OK: true, Phase: PhaseDone}
+	return Result{OK: true, Phase: PhaseDone, StartupMs: pr.StartupMs}
 }
 
 func fail(log Logger, progress Progress, phase, format string, a ...any) Result {

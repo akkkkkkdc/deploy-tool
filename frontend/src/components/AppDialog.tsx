@@ -22,6 +22,9 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
   const [mavenModule, setMavenModule] = useState(app?.mavenModule ?? '')
   const [localPath, setLocalPath] = useState(app?.localProjectPath ?? '')
   const [serverPath, setServerPath] = useState(app?.serverPath ?? '')
+  const [probeEnabled, setProbeEnabled] = useState(app?.probeEnabled ?? true)
+  const [probeUrl, setProbeUrl] = useState(app?.probeUrl ?? '')
+  const [probeLog, setProbeLog] = useState(app?.probeLog ?? '')
   const [serverId, setServerId] = useState<number>(
     app?.serverId ?? presetServerId ?? servers[0]?.id ?? 0,
   )
@@ -70,6 +73,9 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
         port: 22,
         username: '',
         serverPath: serverPath.trim(),
+        probeEnabled,
+        probeUrl: probeUrl.trim(),
+        probeLog: probeLog.trim(),
       })
       onSaved()
       onClose()
@@ -220,6 +226,56 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
               onChange={(e) => setMavenModule(e.target.value)}
             />
           </div>
+
+          <div className="field span-2 probe-block">
+            <label className="check-row" htmlFor="app-probe">
+              <input
+                id="app-probe"
+                type="checkbox"
+                checked={probeEnabled}
+                onChange={(e) => setProbeEnabled(e.target.checked)}
+              />
+              <span>部署后等待应用真正启动（启动探活）</span>
+            </label>
+            <span className="hint">
+              启动脚本跑完不代表应用起来了。开启后会继续探测：最多 5 次、每次间隔
+              30 秒，一旦确认起来就立即结束并记录启动耗时；起不来会把远端启动日志
+              打印到部署日志里。
+            </span>
+          </div>
+
+          {probeEnabled && (
+            <>
+              <div className="field">
+                <label htmlFor="app-probe-url">健康检查 URL（可选）</label>
+                <input
+                  id="app-probe-url"
+                  className="input"
+                  value={probeUrl}
+                  placeholder="http://127.0.0.1:8080/actuator/health"
+                  onChange={(e) => setProbeUrl(e.target.value)}
+                />
+                <span className="hint">
+                  填了就多一路判定：能返回 2xx/3xx 就确认应用真的可用了。
+                </span>
+              </div>
+
+              <div className="field">
+                <label htmlFor="app-probe-log">启动日志文件（可选）</label>
+                <input
+                  id="app-probe-log"
+                  className="input"
+                  value={probeLog}
+                  placeholder="nohup.out 或 app.log"
+                  onChange={(e) => setProbeLog(e.target.value)}
+                />
+                <span className="hint">
+                  留空则自动取远端目录里最近修改的 .log / nohup.out。日志里若写着
+                  「Started X in 12.3 seconds」，就能读出应用自己的启动耗时。
+                </span>
+              </div>
+            </>
+          )}
         </div>
       </div>
     </Modal>
