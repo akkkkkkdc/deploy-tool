@@ -74,7 +74,6 @@ func TestPreflightEmptyApp(t *testing.T) {
 		"应用名称为空",
 		"应用没有关联服务器",
 		"Jar 包名未填写",
-		"启动脚本未填写",
 		"本地项目路径未填写",
 		"没有可用的 JDK",
 		"没有可用的 Maven",
@@ -96,6 +95,32 @@ func TestPreflightEmptyApp(t *testing.T) {
 	}
 	if !pf.Failed() {
 		t.Error("全空配置必须判定为未通过")
+	}
+}
+
+// TestPreflightNoScriptIsNotAnError 没填启动脚本不是错误 —— 会走默认启动。
+func TestPreflightNoScriptIsNotAnError(t *testing.T) {
+	proj := makeProject(t)
+	jdk, mvn := makeFakeToolchain(t)
+
+	pf := Preflight(
+		store.App{
+			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
+			JarName: "a.jar", LocalProjectPath: proj, // 故意不填 ShName
+		},
+		store.Settings{JDKHome: jdk, MavenHome: mvn},
+		"pw",
+	)
+
+	it, ok := hasIssue(pf, "未填写启动脚本")
+	if !ok {
+		t.Fatalf("应当提示「未填写启动脚本」，实际有：%s", titlesOf(pf))
+	}
+	if it.Level != LevelInfo {
+		t.Errorf("没填脚本应是 info（不拦人），实际 %q", it.Level)
+	}
+	if pf.Failed() {
+		t.Error("没填启动脚本不该拦下部署")
 	}
 }
 

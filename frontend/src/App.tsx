@@ -20,6 +20,7 @@ import HelpDialog from './components/HelpDialog'
 import HistoryDialog from './components/HistoryDialog'
 import Toasts, { type ToastItem, type ToastKind } from './components/Toast'
 import {
+  IconCode,
   IconEdit,
   IconFolder,
   IconHistory,
@@ -34,6 +35,7 @@ import {
 import ServerDialog from './components/ServerDialog'
 import SettingsDialog from './components/SettingsDialog'
 import Sidebar from './components/Sidebar'
+import TemplateDialog from './components/TemplateDialog'
 
 const SIDEBAR_MIN = 260
 const SIDEBAR_MAX = 620
@@ -524,6 +526,14 @@ export default function App() {
         <div className="titlebar-actions">
           <button
             className="btn btn-sm"
+            onClick={() => setDialog({ type: 'template' })}
+            title="启动脚本模板（不知道脚本怎么写？看这里）"
+          >
+            <IconCode size={14} />
+            脚本模板
+          </button>
+          <button
+            className="btn btn-sm"
             onClick={() => setDialog({ type: 'history' })}
             title="部署历史"
           >
@@ -669,6 +679,14 @@ export default function App() {
       {dialog?.type === 'history' && <HistoryDialog onClose={() => setDialog(null)} />}
 
       {dialog?.type === 'help' && <HelpDialog onClose={() => setDialog(null)} />}
+
+      {dialog?.type === 'template' && (
+        <TemplateDialog
+          appId={selection?.kind === 'app' ? selection.id : 0}
+          appName={selectedApp?.name ?? ''}
+          onClose={() => setDialog(null)}
+        />
+      )}
 
       {dialog?.type === 'group' && (
         <GroupDialog

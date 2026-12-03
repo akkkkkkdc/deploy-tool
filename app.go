@@ -19,6 +19,9 @@ import (
 //go:embed help.md
 var helpMarkdown string
 
+//go:embed script_template.md
+var scriptTemplateMarkdown string
+
 // App 是暴露给前端的应用实例。
 type App struct {
 	ctx   context.Context
@@ -168,9 +171,7 @@ func (a *App) SaveApp(ap store.App) (int, error) {
 	if strings.TrimSpace(ap.JarName) == "" {
 		return 0, fmt.Errorf("Jar 包名不能为空")
 	}
-	if strings.TrimSpace(ap.ShName) == "" {
-		return 0, fmt.Errorf("启动脚本不能为空")
-	}
+	// 启动脚本留空是**允许**的 —— 部署时走默认启动（java -jar）。
 	if ap.ServerID <= 0 {
 		return 0, fmt.Errorf("请选择所属服务器")
 	}
@@ -252,6 +253,41 @@ func (a *App) ListHistory(limit int) ([]store.HistoryItem, error) {
 
 // HelpText 返回使用说明（Markdown）。
 func (a *App) HelpText() string { return helpMarkdown }
+
+// ScriptTemplate 返回启动脚本模板（Markdown）。
+//
+// 工具已知的信息（Jar 包名、远端部署目录）直接替进去，
+// 剩下的 {{PORT}} / {{ACTIVE_PROFILE}} / {{OOM_NAME}} 留着不动 ——
+// 那三样只有用户知道，模板里也写了对照表，照着填就行。
+//
+// appID 传 0（或取不到应用）就返回原始模板，不报错。
+func (a *App) ScriptTemplate(appID int) (string, error) {
+	tmpl := scriptTemplateMarkdown
+	if appID <= 0 {
+		return tmpl, nil
+	}
+	st, err := a.requireStore()
+	if err != nil {
+		return tmpl, nil
+	}
+	ap, err := st.GetApp(appID)
+	if err != nil {
+		return tmpl, nil
+	}
+	return fillScriptTemplate(tmpl, ap.JarName, ap.ServerPath), nil
+}
+
+// fillScriptTemplate 把模板里已知的占位符替掉。
+//
+// 只替工具确实知道的两个：Jar 包名、远端部署目录。
+// 端口、profile、OOM 名这些用户才知道，留着 {{...}} 让用户自己填 ——
+// 模板里的对照表写明了每个占位符填什么。
+func fillScriptTemplate(tmpl, jarName, remoteDir string) string {
+	return strings.NewReplacer(
+		"{{JAR_NAME}}", strings.TrimSpace(jarName),
+		"{{REMOTE_DIR}}", strings.TrimSpace(remoteDir),
+	).Replace(tmpl)
+}
 
 // ─── 服务器分组 ────────────────────────────────────────────────────────────────
 

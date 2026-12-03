@@ -53,7 +53,6 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
     setErr('')
     if (!name.trim()) return setErr('应用名称不能为空')
     if (!jarName.trim()) return setErr('Jar 包名不能为空')
-    if (!shName.trim()) return setErr('启动脚本不能为空')
     if (!serverId) return setErr('请选择所属服务器')
 
     setSaving(true)
@@ -153,14 +152,19 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
           </div>
 
           <div className="field">
-            <label htmlFor="app-sh">启动脚本</label>
+            <label htmlFor="app-sh">启动脚本（可选）</label>
             <input
               id="app-sh"
               className="input"
               value={shName}
-              placeholder="uu-industry.sh"
+              placeholder="留空则用默认启动（java -jar）"
               onChange={(e) => setShName(e.target.value)}
             />
+            <span className="hint">
+              留空 = 默认启动：停掉旧进程后 <code>nohup java -jar</code> 后台跑。
+              填了脚本名就用你的脚本（工具会执行 <code>sh 脚本名 restart</code>）。
+              顶栏「脚本模板」里有一份带说明的参考。
+            </span>
           </div>
 
           <div className="field">
@@ -172,6 +176,7 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
               placeholder="restart"
               onChange={(e) => setScriptArgs(e.target.value)}
             />
+            <span className="hint">默认启动方式下这个参数用不上。</span>
           </div>
 
           <div className="field">

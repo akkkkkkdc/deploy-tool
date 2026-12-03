@@ -97,7 +97,9 @@ func Preflight(app store.App, s store.Settings, password string) PreflightResult
 		add(LevelErr, "Jar 包名未填写", "", "在应用配置里填写「Jar 包名」")
 	}
 	if strings.TrimSpace(app.ShName) == "" {
-		add(LevelErr, "启动脚本未填写", "", "在应用配置里填写「启动脚本」")
+		// 不是错误 —— 没脚本就用默认启动（java -jar）。
+		add(LevelInfo, "未填写启动脚本，将使用默认启动："+DefaultStartDesc(app.JarName), "",
+			"想自己控制 start / stop / status 就填「启动脚本」；顶栏的「脚本模板」按钮里有一份带说明的参考")
 	}
 
 	// ── 2. 本地项目路径 ──────────────────────────────────────────────────

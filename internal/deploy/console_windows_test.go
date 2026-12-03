@@ -9,31 +9,54 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"deploytool/internal/store"
 )
 
 var (
 	user32DLL        = syscall.NewLazyDLL("user32.dll")
+	kernel32DLL      = syscall.NewLazyDLL("kernel32.dll")
 	procEnumWindows  = user32DLL.NewProc("EnumWindows")
 	procIsWinVisible = user32DLL.NewProc("IsWindowVisible")
+	procWinOwnerPID  = user32DLL.NewProc("GetWindowThreadProcessId")
+	procToolhelp     = kernel32DLL.NewProc("CreateToolhelp32Snapshot")
+	procProc32First  = kernel32DLL.NewProc("Process32First")
+	procProc32Next   = kernel32DLL.NewProc("Process32Next")
+	procCloseHandle  = kernel32DLL.NewProc("CloseHandle")
 )
 
 const (
 	createNoWindow   = 0x08000000
 	createNewConsole = 0x00000010
+	th32csSnapProc   = 0x00000002
+	invalidHandle    = ^uintptr(0)
 )
 
-// visibleWindows 快照当前所有可见的顶层窗口。
-//
-// 注意：Windows 10+ 里，可见控制台窗口属于 conhost.exe 进程，而不是 cmd.exe
-// 本身，所以不能按子进程 PID 找——只能用「启动前后差集」来判断有没有新窗口冒出来。
-func visibleWindows() map[uintptr]bool {
-	out := map[uintptr]bool{}
+// processEntry32 对应 Win32 的 PROCESSENTRY32（x64 布局，共 568 字节）。
+type processEntry32 struct {
+	Size            uint32
+	Usage           uint32
+	ProcessID       uint32
+	_               uint32 // x64 下 ULONG_PTR 前的对齐填充
+	DefaultHeapID   uintptr
+	ModuleID        uint32
+	Threads         uint32
+	ParentProcessID uint32
+	PriorityClass   int32
+	Flags           uint32
+	ExeFile         [260]uint16
+}
+
+// visibleWindowOwners 快照当前所有可见顶层窗口，返回 窗口句柄 → 拥有它的进程 PID。
+func visibleWindowOwners() map[uintptr]uint32 {
+	out := map[uintptr]uint32{}
 	cb := syscall.NewCallback(func(h uintptr, p uintptr) uintptr {
 		vis, _, _ := procIsWinVisible.Call(h)
 		if vis != 0 {
-			out[h] = true
+			var pid uint32
+			procWinOwnerPID.Call(h, uintptr(unsafe.Pointer(&pid)))
+			out[h] = pid
 		}
 		return 1
 	})
@@ -41,13 +64,56 @@ func visibleWindows() map[uintptr]bool {
 	return out
 }
 
-// watchNewWindows 在子进程存活期间观察新出现的可见窗口，返回数量。
-func watchNewWindows(before map[uintptr]bool, dur time.Duration) int {
+// processParents 返回 PID → 父 PID 的映射。
+func processParents() map[uint32]uint32 {
+	out := map[uint32]uint32{}
+	snap, _, _ := procToolhelp.Call(th32csSnapProc, 0)
+	if snap == 0 || snap == invalidHandle {
+		return out
+	}
+	defer procCloseHandle.Call(snap)
+
+	var pe processEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	ok, _, _ := procProc32First.Call(snap, uintptr(unsafe.Pointer(&pe)))
+	for ok != 0 {
+		out[pe.ProcessID] = pe.ParentProcessID
+		ok, _, _ = procProc32Next.Call(snap, uintptr(unsafe.Pointer(&pe)))
+	}
+	return out
+}
+
+// isDescendantOf pid 是不是 ancestor 的后代（自己也算）。
+func isDescendantOf(pid, ancestor uint32, parents map[uint32]uint32) bool {
+	for i := 0; i < 32 && pid != 0; i++ {
+		if pid == ancestor {
+			return true
+		}
+		p, ok := parents[pid]
+		if !ok {
+			return false
+		}
+		pid = p
+	}
+	return false
+}
+
+// watchChildWindows 观察 dur 内出现的、**属于 childPID 子进程树**的可见窗口数量。
+//
+// 关键：不能只看「有没有新窗口」—— 那会把同一台机器上别人弹的东西
+// （通知、别的程序）也算进来，机器一有人用这个用例就随机失败。
+// 必须按窗口的归属进程判断：Windows 10+ 里控制台窗口属于 conhost.exe，
+// 它是 cmd.exe 的子进程，所以要沿进程树往上找。
+func watchChildWindows(before map[uintptr]uint32, childPID uint32, dur time.Duration) int {
 	seen := map[uintptr]bool{}
+	parents := processParents()
 	deadline := time.Now().Add(dur)
 	for time.Now().Before(deadline) {
-		for h := range visibleWindows() {
-			if !before[h] {
+		for h, owner := range visibleWindowOwners() {
+			if _, existed := before[h]; existed {
+				continue
+			}
+			if isDescendantOf(owner, childPID, parents) {
 				seen[h] = true
 			}
 		}
@@ -92,7 +158,7 @@ func TestMavenCmdDoesNotOpenConsoleWindow(t *testing.T) {
 		t.Errorf("CREATE_NO_WINDOW 未设置 (flags=0x%X)", cmd.SysProcAttr.CreationFlags)
 	}
 
-	before := visibleWindows()
+	before := visibleWindowOwners()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -101,10 +167,10 @@ func TestMavenCmdDoesNotOpenConsoleWindow(t *testing.T) {
 		_ = cmd.Wait()
 	}()
 
-	if peak := watchNewWindows(before, 3*time.Second); peak != 0 {
-		t.Fatalf("Maven 打包期间弹出了 %d 个可见窗口（期望 0）", peak)
+	if peak := watchChildWindows(before, uint32(cmd.Process.Pid), 3*time.Second); peak != 0 {
+		t.Fatalf("Maven 打包期间弹出了 %d 个属于它的可见窗口（期望 0）", peak)
 	}
-	t.Log("Maven 打包期间没有出现任何可见窗口")
+	t.Log("Maven 打包期间没有出现任何属于它的可见窗口")
 }
 
 // TestVisibleWindowDetectionWorks 是反向对照：故意让子进程分配一个新控制台，
@@ -116,11 +182,11 @@ func TestVisibleWindowDetectionWorks(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 故意去掉 HideWindow，只留 CREATE_NEW_CONSOLE：让子进程分配一个**可见**的新控制台。
-// （HideWindow 会以 SW_HIDE 创建控制台窗口，那样照样看不见，起不到对照作用。）
+	// （HideWindow 会以 SW_HIDE 创建控制台窗口，那样照样看不见，起不到对照作用。）
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: createNewConsole,
 	}
-	before := visibleWindows()
+	before := visibleWindowOwners()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +195,7 @@ func TestVisibleWindowDetectionWorks(t *testing.T) {
 		_ = cmd.Wait()
 	}()
 
-	if peak := watchNewWindows(before, 3*time.Second); peak == 0 {
+	if peak := watchChildWindows(before, uint32(cmd.Process.Pid), 3*time.Second); peak == 0 {
 		t.Fatal("检测失效：分配了新控制台也没发现窗口，这个用例不能证明修复有效")
 	}
 	t.Log("反向对照通过：分配新控制台时确实能检测到窗口")

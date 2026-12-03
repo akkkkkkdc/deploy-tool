@@ -91,6 +91,7 @@ export type DialogState =
   | { type: 'settings' }
   | { type: 'history' }
   | { type: 'help' }
+  | { type: 'template' }
   | { type: 'group'; group?: Group }
   | { type: 'move'; serverId: number }
   | { type: 'confirm'; title: string; message: string; danger?: boolean; confirmText?: string; onConfirm: () => void }

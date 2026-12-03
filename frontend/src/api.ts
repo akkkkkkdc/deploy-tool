@@ -67,6 +67,8 @@ export const API = {
 
   listHistory: (limit = 20) => backend().ListHistory(limit) as Promise<HistoryItem[]>,
   helpText: () => backend().HelpText() as Promise<string>,
+  /** 启动脚本模板（已知项已替好，剩下的占位符留给用户填）。 */
+  scriptTemplate: (appId: number) => backend().ScriptTemplate(appId) as Promise<string>,
 
   listHostKeys: () => backend().ListHostKeys() as Promise<HostKey[]>,
   forgetHostKey: (host: string, port: number) =>

@@ -261,10 +261,15 @@ func Run(ctx context.Context, opt Options) Result {
 	if strings.TrimSpace(scriptArgs) == "" {
 		scriptArgs = "restart"
 	}
+	// 部署记录里写清楚这次是怎么起的 —— 没脚本时写「默认启动」。
+	startDesc := fmt.Sprintf("%s %s", strings.TrimSpace(app.ShName), scriptArgs)
+	if strings.TrimSpace(app.ShName) == "" {
+		startDesc = DefaultStartDesc(jarBase)
+	}
 	record := fmt.Sprintf(
-		"部署时间: %s\n应用: %s\nJar: %s\n服务器: %s\n脚本: %s %s\n",
+		"部署时间: %s\n应用: %s\nJar: %s\n服务器: %s\n启动方式: %s\n",
 		time.Now().Format("2006-01-02 15:04:05"),
-		app.Name, jarBase, app.IP, app.ShName, scriptArgs)
+		app.Name, jarBase, app.IP, startDesc)
 	if err := conn.WriteFile(scriptDir+"/deploy.txt", record); err != nil {
 		logf("warn", "写入远程部署记录失败（不影响部署继续）：%v", err)
 	} else {
@@ -280,14 +285,24 @@ func Run(ctx context.Context, opt Options) Result {
 		logf("ok", "[5/%d] 服务器文件确认：%s", totalSteps, strings.TrimSpace(out))
 	}
 
-	// ── 8. 执行启动脚本 ────────────────────────────────────────────────────
+	// ── 8. 启动 ────────────────────────────────────────────────────────────
+	//
+	// 有启动脚本就走脚本；没配脚本就用默认方式直接跑 java -jar。
+	// 两种方式都是「后台起、命令立刻返回」，探活才能接着轮询。
 	if err := ctx.Err(); err != nil {
 		return cancelled(log, progress, curPhase)
 	}
 	progress(90, PhaseScript)
-	logf("info", "[6/%d] 执行 %s %s ...", totalSteps, app.ShName, scriptArgs)
 
-	scriptCmd := fmt.Sprintf("cd %s && sh %s %s", shQuote(scriptDir), shQuote(app.ShName), shQuote(scriptArgs))
+	shName := strings.TrimSpace(app.ShName)
+	var scriptCmd string
+	if shName == "" {
+		logf("info", "[6/%d] 未配置启动脚本，使用默认启动：%s", totalSteps, DefaultStartDesc(jarBase))
+		scriptCmd = defaultStartCmd(scriptDir, jarBase)
+	} else {
+		logf("info", "[6/%d] 执行 %s %s ...", totalSteps, shName, scriptArgs)
+		scriptCmd = fmt.Sprintf("cd %s && sh %s %s", shQuote(scriptDir), shQuote(shName), shQuote(scriptArgs))
+	}
 	fullCmd := fmt.Sprintf("bash -lc %s", shQuote(scriptCmd))
 	logf("cmd", "  $ %s", scriptCmd)
 
@@ -297,9 +312,9 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 	})
 	if runErr != nil {
-		logf("warn", "脚本执行返回：%v", runErr)
+		logf("warn", "启动命令返回：%v", runErr)
 	}
-	logf("ok", "[6/%d] 启动脚本执行完成", totalSteps)
+	logf("ok", "[6/%d] 启动命令执行完成", totalSteps)
 
 	// ── 9. 启动探活 ────────────────────────────────────────────────────────
 	//
