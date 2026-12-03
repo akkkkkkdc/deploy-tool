@@ -420,18 +420,16 @@ func (a *App) StartDeploy(appID int) error {
 		a.mu.Unlock()
 		return fmt.Errorf("读取应用配置失败: %w", err)
 	}
+	// 密码为空**不在这里**直接返回 —— 交给部署前的环境预检统一报。
+	//
+	// 这里直接返回的话，用户只能看到"密码没填"这一条，
+	// 其它没配好的地方（JDK、Maven、本地项目路径…）要等改完密码再点一次部署才看得到。
 	srv, password, err := st.GetServer(ap.ServerID)
 	if err != nil {
 		a.mu.Lock()
 		a.running = false
 		a.mu.Unlock()
 		return fmt.Errorf("读取服务器配置失败: %w", err)
-	}
-	if password == "" {
-		a.mu.Lock()
-		a.running = false
-		a.mu.Unlock()
-		return fmt.Errorf("服务器「%s」没有可用密码，请重新编辑并填写", srv.Name)
 	}
 
 	settings := st.GetSettings()

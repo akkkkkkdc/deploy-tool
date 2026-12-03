@@ -14,7 +14,7 @@ const STEPS = [
 ]
 
 const PHASE_TEXT: Record<string, string> = {
-  prepare: '检查本地项目',
+  prepare: '检查本地环境与配置',
   connect: '建立连接',
   maven: 'Maven 打包中',
   find_jar: '定位 Jar',

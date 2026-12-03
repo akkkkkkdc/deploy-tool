@@ -308,6 +308,78 @@ datalist 在 WebView2 / Chromium 里渲染成**系统原生下拉框** —— �
 
 ---
 
+## v2.7 变更（部署前环境预检：缺什么一次列全）
+
+### ① 原来是什么样（实测，不是推测）
+
+设置里 JDK / Maven / 本地仓库**一个字都没配**时点「部署」，日志里是这样的：
+
+```
+正在连接 192.168.90.40:22 ...
+[err] SSH 连接失败：192.168.90.40:22 — dial tcp ...: 目标计算机积极拒绝
+```
+
+**一个 JDK / Maven 的字都没有。** 新用户看到这个只会一脸茫然：
+"我连不上服务器？可我连的是公司内网的机器啊。"
+
+真正的毛病（JDK 没配、Maven 没配、本地项目路径填错）**一个字都没提**。
+
+即使 SSH 侥幸连上了，Maven 那边报出来的也是一句英文的
+`The JAVA_HOME environment variable is not defined correctly`，
+而且**一次只报一个问题** —— 用户得改一个、部署一次、又报下一个。
+
+### ② 现在是什么样
+
+点「部署」，先跑一遍**环境预检**，把缺的东西一次列清楚，**而且不去连服务器**：
+
+```
+环境预检：4 项检查（3 项必须修正 · 1 项需要留意）
+  ✗ 本地项目路径不存在：Z:\__dt_missing_dir_for_test__
+      → 在应用配置里把「本地项目路径」改成本机实际存在的目录
+  ✗ 「设置」里的 JDK 路径无效：C:\__dt_broken_jdk__（找不到 bin\java.exe）
+      → 在「设置」里把 JDK 路径改成 JDK 安装根目录（里面要有 bin\java.exe）
+  ✗ 「设置」里的 Maven 路径无效：D:\__dt_broken_maven__（找不到 bin\mvn.cmd）
+      → 在「设置」里把 Maven 路径改成 Maven 安装根目录（里面要有 bin\mvn.cmd）
+  ! 本地仓库目录不存在，Maven 会自动创建：E:\__dt_broken_repo__\file.txt
+      → 如果该目录所在的磁盘不可写，请先手动创建它
+[err] 环境预检未通过：3 项必须先修正（详见上方清单），改完重新点「部署」即可
+```
+
+- **一次列全** —— 不用来回改、来回点
+- **每条都带「去哪改」** —— 用户照着做就行
+- **预检不过就不拨号** —— 不会对着服务器空跑一趟
+- 状态栏同步显示结论，步骤条第 1 步标红
+
+### ③ 预检都查什么
+
+| 类别 | 检查项 | 级别 |
+|------|--------|------|
+| 应用配置 | 应用名称、是否关联服务器、服务器用户名、密码、Jar 包名、启动脚本 | 必须修正 |
+| 应用配置 | 本地项目路径：空 / 不存在 / 不是目录 / 没有 `pom.xml` | 必须修正 |
+| 应用配置 | 服务器端口没填（按默认 22 走） | 需留意 |
+| 全局设置 | JDK 路径：配了但没有 `bin\java.exe` | 必须修正 |
+| 全局设置 | JDK 路径：没配 → 系统 PATH 里有没有 `java` | 没有才修正 |
+| 全局设置 | 指着的是 **JRE 而不是 JDK**（没有 `javac`，编译不了） | 需留意 |
+| 全局设置 | Maven 路径：配了但没有 `bin\mvn.cmd` | 必须修正 |
+| 全局设置 | Maven 路径：没配 → 系统 PATH 里有没有 `mvn` | 没有才修正 |
+| 全局设置 | 本地仓库：是个文件 / 上级目录不存在 | 必须修正 |
+| 全局设置 | 本地仓库：目录不存在（上级在，Maven 能自己建） | 需留意 |
+| 远端 | 连上后看一眼远端 PATH 里有没有 `java` | 提示 |
+
+**空配置不等于错误**：JDK / Maven 路径留空是合法的（用系统 PATH 里的），
+只有"配了但路径无效"或者"系统 PATH 里也找不到"才算硬错误。
+
+> JRE / JDK 那条只给**警告**不拦人 —— 有的工程压根没源码要编译，JRE 也够用。
+> 但如果它真的卡住了，拦下的会是 Maven 的一句英文
+> `No compiler is provided in this environment. Perhaps you are running on a JRE rather than a JDK?`。
+
+### ④ 远端也顺手看一眼
+
+SSH 连上之后多跑一条 `command -v java`：远端 PATH 里没有 `java` 时给一条**提示**
+（不是错误）—— 很多启动脚本自己会 `export JAVA_HOME`，那时候 java 根本不需要在 PATH 里。
+
+---
+
 ## 为什么重写
 
 原版最大的问题是「双击 exe 打开太慢」。逐项拆开看，慢在四处，且都 PyQt6/PyInstaller 本身无关：
@@ -396,6 +468,7 @@ v2 完整覆盖 v1 的全部功能，没有阉割：
 | — | — | 🆕 **SSH 主机密钥**校验（TOFU，防中间人） |
 | — | — | 🆕 **启动探活**：脚本跑完不等于应用起来了，继续探测到应用真的就绪，并测出启动耗时 |
 | — | — | 🆕 **探活开关直接放控制台头部**，按应用单独开关，步骤条与日志编号同步增减 |
+| — | — | 🆕 **部署前环境预检**：JDK / Maven / 本地项目路径等缺什么一次列全，带「去哪改」的指引，预检不过不连服务器 |
 | — | — | 🆕 **部署耗时**统计（总耗时 / 启动耗时，写进历史） |
 | — | — | 🆕 密码改用 **Windows DPAPI** 加密 |
 | — | — | 🆕 快捷键 `Ctrl+F` / `Ctrl+D` / `Esc` |
@@ -722,6 +795,58 @@ internal/store   （v2.5 的 4 项时区单测继续通过）
 
 > 截图归档在 [`docs/screenshots/`](docs/screenshots/)：
 > `15-probe-toggle-on.png`（7 步）、`16-probe-toggle-off.png`（6 步）。
+
+### v2.7 这一轮的验证
+
+**先测出「原来什么样」，再改**：用一个临时测试跑真实的 `deploy.Run`，
+设置全空、服务器地址不可达，记录下来的日志是：
+
+```
+[info] 正在连接 127.0.0.1:22 ...
+[err] SSH 连接失败：127.0.0.1:22 — dial tcp 127.0.0.1:22: connectex: ...
+```
+
+**一个 JDK / Maven 的字都没有** —— 这就是改之前的样子（原文见 v2.7 ①）。
+
+**Go 单测**（新增 8 项，全通过）：
+
+```
+internal/deploy  TestPreflightEmptyApp          全空配置要把该说的都说全（7 项一项不落）
+                 TestPreflightInvalidToolchainPaths  配了但路径无效要报错
+                 TestPreflightAllConfigured       全部配好时不该有任何错误
+                 TestPreflightMissingPassword     没填密码要报出来
+                 TestPreflightBlocksBeforeSSH     预检不过就不许去连服务器
+                 TestPreflightMavenRepoPaths      本地仓库：上级在 → 警告，上级不在 → 错误
+                 TestPreflightJREInsteadOfJDK     只装 JRE（没 javac）要提醒但不拦人
+                 TestLogPreflightOutput           日志格式：标记 + 标题 + 修复指引
+```
+
+> `TestPreflightEmptyApp` 里把 `PATH` 清空，保证结果不取决于跑测试的机器。
+
+**真机 UIA**（`uia_v27.ps1`，私有桌面 + 真实 WebView2 + 真实数据库副本）：
+
+| 套件 | 场景 | 结果 |
+|---|---|---|
+| `-Mode missing` | 真实设置 + 本地项目路径不存在 | **9/9** |
+| `-Mode broken` | JDK / Maven / 本地仓库路径全是坏的 | **11/11** |
+
+断言的关键几条：日志里出现「环境预检」「本地项目路径不存在」「JDK 路径无效」
+「Maven 路径无效」「环境预检未通过」和「→」修复指引，
+并且**日志里不能出现「正在连接」**（证明确实没去拨号）。
+
+**回归**（全部在最终交付产物 `build/bin/DeployTool.exe` 上重跑）：
+
+| 套件 | 结果 |
+|---|---|
+| `uia_v27.ps1`（本轮，两种场景） | **9/9 + 11/11** |
+| `uia_v26.ps1`（v2.6 探活开关） | **20/20** |
+| `uia_v25.ps1`（v2.5） | **16/16** |
+| `uia_v24.ps1`（v2.4） | **25/25** |
+| `uia_v23.ps1`（v2.3） | **20/20** |
+| `uia_v22.ps1`（v2.2） | **21/21** |
+
+> 截图归档在 [`docs/screenshots/`](docs/screenshots/)：
+> `17-preflight-check.png`（4 项全错，一次列全）、`18-preflight-real-settings.png`（真实设置）。
 
 ### 功能走查（真机，真实数据）
 

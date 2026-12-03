@@ -103,6 +103,12 @@ func Run(ctx context.Context, opt Options) Result {
 	app := opt.App
 	projectPath := strings.TrimSpace(app.LocalProjectPath)
 
+	// 端口没填就按默认 22 走 —— 和 SaveServer 存库时的处理保持一致，
+	// 免得老数据（端口为 0）直接连不上。
+	if app.Port <= 0 {
+		app.Port = 22
+	}
+
 	logf := func(level, format string, a ...any) {
 		log(level, fmt.Sprintf(format, a...))
 	}
@@ -113,16 +119,19 @@ func Run(ctx context.Context, opt Options) Result {
 		totalSteps = 7
 	}
 
-	// ── 1. 本地项目路径校验 ────────────────────────────────────────────────
+	// ── 1. 环境预检 ────────────────────────────────────────────────────────
+	//
+	// 先把「该配的没配 / 配错了」一次性说清楚，再去连服务器。
+	//
+	// 没有这一步时，新用户（什么都没配）点部署看到的第一个错是
+	// 「SSH 连接失败：… 目标计算机积极拒绝」—— 跟"你 JDK 没配"八竿子打不着；
+	// 而且一次只报一个问题，用户得改一个、部署一次、又报一个。
 	progress(0, PhasePrepare)
-	if projectPath == "" {
-		return fail(log, progress, curPhase, "本地项目路径为空，请先在应用配置中填写「本地项目路径」")
-	}
-	if st, err := os.Stat(projectPath); err != nil || !st.IsDir() {
-		return fail(log, progress, curPhase, "本地项目路径不存在：%s", projectPath)
-	}
-	if st, err := os.Stat(filepath.Join(projectPath, "pom.xml")); err != nil || st.IsDir() {
-		return fail(log, progress, curPhase, "目录中没有 pom.xml：%s，请确认这是一个 Maven 项目", projectPath)
+	pf := Preflight(app, opt.Settings, opt.Password)
+	LogPreflight(log, pf)
+	if pf.Failed() {
+		return fail(log, progress, curPhase,
+			"环境预检未通过：%d 项必须先修正（详见上方清单），改完重新点「部署」即可", pf.Errs)
 	}
 
 	// ── 2. 建立 SSH 连接 ───────────────────────────────────────────────────
@@ -138,6 +147,16 @@ func Run(ctx context.Context, opt Options) Result {
 	logf("ok", "SSH 连接成功：%s@%s:%d", app.Username, app.IP, app.Port)
 	if hostKey.Fingerprint != "" && opt.OnHostKey != nil {
 		opt.OnHostKey(hostKey.Fingerprint, hostKey.KeyType)
+	}
+
+	// 远端环境顺手看一眼：PATH 里没有 java 时给条提示。
+	//
+	// 这是提示不是错误 —— 很多部署脚本自己会 export JAVA_HOME，
+	// 那时候 java 根本不需要在 PATH 里。
+	if out, err := conn.ExecCapture("command -v java 2>/dev/null || which java 2>/dev/null || true"); err == nil {
+		if strings.TrimSpace(out) == "" {
+			logf("info", "  提示：远端 PATH 里没有 java 命令；若启动脚本里已设置 JAVA_HOME 可忽略这一条")
+		}
 	}
 
 	// ── 3. Maven 打包 ─────────────────────────────────────────────────────
