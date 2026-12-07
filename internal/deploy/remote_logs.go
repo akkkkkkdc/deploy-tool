@@ -218,29 +218,57 @@ var rotatedLogRe = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})([-.]\d{1,2})?$|(\d{8}
 //	industry-error-2026-12-05.log   按天归档（logback 那套）
 //	industry-error-20261205.log     同上，日期不带横杠
 //	industry-error.log.20241201     归档时改名（把原名后面加日期）
+//	industry-error-2026-12-05.log.gz  压缩过的归档
 func isRotatedLog(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if lower == "" {
 		return false
 	}
 
-	// 去掉 .log 扩展名 —— 但「industry-error.log.20241201」这种
-	// 日期在扩展名后面的写法不能砍（砍掉会把日期一起砍掉），
-	// 所以只砍**结尾**那个 .log。
-	stem := lower
-	if strings.HasSuffix(stem, ".log") {
-		stem = strings.TrimSuffix(stem, ".log")
+	// 形式一：日期在整个文件名的**结尾** —— industry-error.log.20241201
+	if m := rotatedLogRe.FindStringSubmatch(lower); m != nil && looksLikeDate(rotatedDate(m)) {
+		return true
 	}
 
-	m := rotatedLogRe.FindStringSubmatch(stem)
-	if m == nil {
-		return false
+	// 形式二：日期在扩展名**前面** —— industry-error-2026-12-05.log
+	//（也可能是 .log.gz 这种压缩过的）
+	stem := stripLogExts(lower)
+	if m := rotatedLogRe.FindStringSubmatch(stem); m != nil && looksLikeDate(rotatedDate(m)) {
+		return true
 	}
-	date := m[1]
-	if date == "" {
-		date = m[3]
+	return false
+}
+
+// rotatedLogExts 归档日志可能带的外层扩展名。
+//
+// 只认这些 —— 砍掉别的扩展名（比如 .weekly）会把日期「挪」到结尾，
+// 明明是当前日志的文件就被误判成历史了。
+var rotatedLogExts = map[string]bool{
+	"log": true, "txt": true, "out": true,
+	"gz": true, "zip": true, "bz2": true, "xz": true, "zst": true,
+}
+
+// stripLogExts 砍掉结尾最多两层「日志类」扩展名。
+func stripLogExts(stem string) string {
+	for i := 0; i < 2; i++ {
+		j := strings.LastIndex(stem, ".")
+		if j <= 0 {
+			break
+		}
+		if !rotatedLogExts[strings.ToLower(stem[j+1:])] {
+			break
+		}
+		stem = stem[:j]
 	}
-	return looksLikeDate(date)
+	return stem
+}
+
+// rotatedDate 从 rotatedLogRe 的匹配结果里取出日期那部分。
+func rotatedDate(m []string) string {
+	if m[1] != "" {
+		return m[1]
+	}
+	return m[3]
 }
 
 // looksLikeDate 这段文本是不是日期（2026-12-05 或 20261205）。

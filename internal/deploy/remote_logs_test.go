@@ -202,6 +202,8 @@ func TestIsRotatedLog(t *testing.T) {
 		"industry-error.log.2024-12-01",  // 归档时改名，日期带横杠
 		"industry-error.2026-12-05.log",  // 点号分隔
 		"industry-error-2026-12-05-10.log", // 按小时归档
+		"industry-error-2026-12-05.log.gz", // 压缩过的归档
+		"industry-error.log.20241201.gz",   // 压缩过的归档（日期在扩展名后面）
 	}
 	for _, name := range rotated {
 		if !isRotatedLog(name) {
@@ -220,6 +222,7 @@ func TestIsRotatedLog(t *testing.T) {
 		"app-2026.log",         // 四位年份不算日期
 		"app-123456.log",       // 六位数字不算日期
 		"app-20261345.log",     // 日期不合法
+		"report-20261205-weekly.log", // 日期不在结尾（后面还有别的）
 	}
 	for _, name := range current {
 		if isRotatedLog(name) {
