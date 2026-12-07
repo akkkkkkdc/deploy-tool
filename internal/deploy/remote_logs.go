@@ -378,8 +378,8 @@ func CheckRemoteProcess(conn *sshx.Conn, dir string) RemoteProcessStatus {
 	return st
 }
 
-// RemoteLogPathJoin 拼远端日志的完整路径（给下载用）。
-func RemoteLogPathJoin(dir, relPath string) string {
+// remoteLogPathJoin 拼远端日志的完整路径（给下载用）。
+func remoteLogPathJoin(dir, relPath string) string {
 	return path.Join(strings.TrimSpace(dir), strings.TrimSpace(relPath))
 }
 
@@ -400,5 +400,5 @@ func DownloadRemoteLogTo(conn *sshx.Conn, dir, relPath, localPath string) error 
 	if strings.TrimSpace(localPath) == "" {
 		return fmt.Errorf("未选择本地保存路径")
 	}
-	return conn.DownloadFile(RemoteLogPathJoin(dir, relPath), localPath)
+	return conn.DownloadFile(remoteLogPathJoin(dir, relPath), localPath)
 }
