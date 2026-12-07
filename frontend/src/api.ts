@@ -97,6 +97,13 @@ export const API = {
   revealPath: (path: string) => backend().RevealPath(path) as Promise<void>,
 
   /**
+   * 把日志另存为文件。
+   *
+   * 走系统「另存为」对话框，返回落盘路径；用户取消时返回空串。
+   */
+  saveLogFile: (content: string) => backend().SaveLogFile(content) as Promise<string>,
+
+  /**
    * 用户已经看到窗口了 —— 停掉任务栏闪烁。
    * 幂等；后端没就绪时静默跳过。
    */

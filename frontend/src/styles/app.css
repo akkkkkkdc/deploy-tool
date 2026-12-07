@@ -806,6 +806,94 @@ mark.hit {
   flex: 1 1 auto;
 }
 
+/* 日志工具栏：搜索 + 级别过滤 + 计数 */
+.console-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.console-toolbar .spacer {
+  flex: 1 1 auto;
+}
+
+.log-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 260px;
+  height: 26px;
+  padding: 0 8px;
+  color: var(--text-3);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+}
+
+.log-search:focus-within {
+  border-color: var(--accent);
+}
+
+.log-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  user-select: text;
+}
+
+.log-search-input::placeholder {
+  color: var(--text-3);
+}
+
+.log-search-clear {
+  display: flex;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.log-search-clear:hover {
+  color: var(--text);
+}
+
+.log-level-select {
+  /* 要压过 .select { width: 100% } —— 那条规则写在后面，
+     同样的权重下后来者胜，不加父级选择器就压不住。 */
+  width: auto;
+  min-width: 96px;
+  height: 26px;
+  padding: 0 24px 0 8px;
+  font-size: var(--fs-sm);
+  background-color: var(--bg);
+}
+
+.console-toolbar .log-level-select {
+  width: auto;
+  flex: 0 0 auto;
+}
+
+.log-count {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  /* 不许换行：挤成「0」/「条」两行很难看 */
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
 .phase {
   display: flex;
   align-items: center;

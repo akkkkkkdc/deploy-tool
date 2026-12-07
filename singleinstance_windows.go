@@ -94,13 +94,16 @@ func isOurWindowClass(name string) bool {
 	return strings.HasPrefix(name, windowClassPrefix)
 }
 
-// findExistingWindow 扫一遍顶层窗口，找本程序那个可见的主窗口。
+// findExistingWindow 扫一遍顶层窗口，找本程序那个主窗口。
+//
+// 可见的优先；但窗口被收进托盘时它是隐藏的，也得找得到 ——
+// 否则用户双击 exe（程序在托盘里）会什么反应都没有。
 func findExistingWindow() uintptr {
-	var found uintptr
+	var foundVisible, foundHidden uintptr
 
 	cb := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
-		if found != 0 {
-			return 0 // 找到了，停
+		if foundVisible != 0 {
+			return 0 // 找到了可见的，停
 		}
 		var buf [64]uint16
 		n, _, _ := procGetClassNameW.Call(
@@ -112,13 +115,19 @@ func findExistingWindow() uintptr {
 			return 1
 		}
 		if vis, _, _ := procIsWindowVisible.Call(hwnd); vis == 0 {
+			if foundHidden == 0 {
+				foundHidden = hwnd
+			}
 			return 1
 		}
-		found = hwnd
+		foundVisible = hwnd
 		return 0
 	})
 	procEnumWindows.Call(cb, 0)
-	return found
+	if foundVisible != 0 {
+		return foundVisible
+	}
+	return foundHidden
 }
 
 // focusExistingInstance 把已经在跑的那个窗口叫到前台。
@@ -130,7 +139,11 @@ func focusExistingInstance() {
 		return
 	}
 
-	// 最小化的窗口要先恢复，不然置前了也看不见。
+	// 收进托盘时窗口是隐藏的，SW_RESTORE 不一定把它显示出来，
+	// 先显式 SHOW 一次，再恢复（最小化的窗口要先恢复，不然置前了也看不见）。
+	if vis, _, _ := procIsWindowVisible.Call(hwnd); vis == 0 {
+		procShowWindow.Call(hwnd, swShow)
+	}
 	procShowWindow.Call(hwnd, swRestore)
 
 	// SetForegroundWindow 有"前台锁"：刚启动的进程通常没资格抢前台。

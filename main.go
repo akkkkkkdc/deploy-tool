@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"os"
 
+	"deploytool/internal/tray"
+
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -39,6 +41,18 @@ func main() {
 
 	app := NewApp()
 
+	// 系统托盘：先把图标挂上，挂上了才敢让「关窗口」变成「收进托盘」。
+	//
+	// 托盘没起来还开着 HideWindowOnClose 的话，用户一点关闭按钮
+	// 窗口就没了、程序还在跑、托盘里又找不到图标 —— 等于把程序弄丢了。
+	trayOK := tray.Start(tray.Options{
+		Tooltip:  "一键部署 —— Java 微服务部署工具",
+		OnShow:   app.ShowMainWindow,
+		OnHistory: app.OpenHistoryFromTray,
+		OnQuit:   app.QuitFromTray,
+	})
+	benchLog("系统托盘启动：%v", trayOK)
+
 	// 提前显示窗口：WebView2 的 Chromium 浏览器进程拉起需要约 500~900ms（实测，
 	// 且与页面内容无关），而 Wails 要等页面加载完才 ShowWindow，
 	// 这段时间用户屏幕上什么都没有，主观感受就是「双击后卡住不动」。
@@ -52,6 +66,10 @@ func main() {
 		Height:    880,
 		MinWidth:  1024,
 		MinHeight: 640,
+
+		// 关窗口 = 收进托盘，程序继续在后台跑（托盘图标右键可以退出）。
+		// 只有托盘可用时才开 —— 见上面的注释。
+		HideWindowOnClose: trayOK,
 
 		AssetServer: &assetserver.Options{
 			Assets: assets,
@@ -81,6 +99,7 @@ func main() {
 
 		Bind: []interface{}{app},
 	})
+	tray.Stop()
 	if err != nil {
 		println("启动失败:", err.Error())
 	}

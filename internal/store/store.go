@@ -329,6 +329,9 @@ func (s *Store) migrate() error {
 	if err := s.migrateAppServerPath(); err != nil {
 		return err
 	}
+	if err := s.migrateMavenRealm(); err != nil {
+		return err
+	}
 	return s.migratePasswords()
 }
 
@@ -732,13 +735,60 @@ func (s *Store) GetSettings() Settings {
 		JDKHome:              get("jdk_home"),
 		MavenHome:            get("maven_home"),
 		MavenRepo:            get("maven_repo"),
-		MavenRealm:           get("maven_realm"),
+		MavenRealm:           s.getMavenRealm(),
 		MavenIncremental:     getBool("maven_incremental"),
 		MavenBatch:           getBool("maven_batch"),
 		MavenSkipTestCompile: getBool("maven_skip_test_compile"),
 		MavenOffline:         getBool("maven_offline"),
 		MavenParallel:        getBool("maven_parallel"),
 	}
+}
+
+// getMavenRealm 取出 maven 私服的账号密码（明文）。
+//
+// 库里存的是 DPAPI 密文（dpapi: 前缀）；历史遗留的明文也认 ——
+// 迁移在 migrateMavenRealm 里做，读的时候不该把用户的东西弄丢。
+func (s *Store) getMavenRealm() string {
+	var v string
+	if err := s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, "maven_realm").Scan(&v); err != nil {
+		return ""
+	}
+	if v == "" {
+		return ""
+	}
+	if !strings.HasPrefix(v, secrets.DPAPIPrefix) {
+		// 旧库里是明文（还没迁移成功），照常返回。
+		return v
+	}
+	plain, err := secrets.Unprotect(v)
+	if err != nil {
+		// 解不开（换过 Windows 账户等）→ 当成没配，返回空。
+		// 宁可让用户重填一次，也不要把一串密文显示在密码框里。
+		return ""
+	}
+	return plain
+}
+
+// migrateMavenRealm 把 maven 私服账号密码从明文升级为 DPAPI 密文。
+//
+// 幂等：已经是 dpapi: 密文的跳过。加密失败就保持原样，不阻塞启动。
+func (s *Store) migrateMavenRealm() error {
+	var v string
+	if err := s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, "maven_realm").Scan(&v); err != nil {
+		return nil // 还没这个键，没什么可迁移的
+	}
+	if v == "" || strings.HasPrefix(v, secrets.DPAPIPrefix) {
+		return nil
+	}
+	enc, err := secrets.Protect(v)
+	if err != nil {
+		// 加密失败就保持明文原样 —— 不能因为加密不了就让程序起不来。
+		return nil
+	}
+	if _, err := s.db.Exec(`UPDATE settings SET value=? WHERE key=?`, enc, "maven_realm"); err != nil {
+		return fmt.Errorf("升级 maven 私服密码密文失败: %w", err)
+	}
+	return nil
 }
 
 // SaveSettings 保存全局设置。
@@ -749,11 +799,20 @@ func (s *Store) SaveSettings(v Settings) error {
 		}
 		return "0"
 	}
+	// maven 私服的账号密码不能明文落库 —— 跟服务器密码一样用 DPAPI 加密。
+	realm := ""
+	if strings.TrimSpace(v.MavenRealm) != "" {
+		enc, err := secrets.Protect(v.MavenRealm)
+		if err != nil {
+			return fmt.Errorf("maven 私服密码加密失败: %w", err)
+		}
+		realm = enc
+	}
 	pairs := map[string]string{
 		"jdk_home":                v.JDKHome,
 		"maven_home":              v.MavenHome,
 		"maven_repo":              v.MavenRepo,
-		"maven_realm":             v.MavenRealm,
+		"maven_realm":             realm,
 		"maven_incremental":       boolStr(v.MavenIncremental),
 		"maven_batch":             boolStr(v.MavenBatch),
 		"maven_skip_test_compile": boolStr(v.MavenSkipTestCompile),

@@ -101,7 +101,8 @@ export default function App() {
   const [startupPort, setStartupPort] = useState(0)
 
   const [sidebarW, setSidebarW] = useState(SIDEBAR_DEFAULT)
-  const searchRef = useRef<HTMLInputElement>(null)
+  // Ctrl+F 通知控制台把焦点放到日志搜索框（每按一次 +1）。
+  const [logSearchSignal, setLogSearchSignal] = useState(0)
   const logSeq = useRef(0)
   const toastSeq = useRef(0)
   const [toasts, setToasts] = useState<ToastItem[]>([])
@@ -143,37 +144,53 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false
+    // loaded 保证 reload() 只跑一遍 ——
+    // 下面两条路径（store:ready 事件 / 兜底问一次状态）都可能先到。
+    let loaded = false
 
-    const boot = async () => {
-      // 后端在 OnStartup 的后台线程里打开数据库，轮询到就绪即可
-      for (let i = 0; i < 100; i++) {
-        if (cancelled) return
+    const finish = async () => {
+      if (cancelled || loaded) return
+      loaded = true
+      await reload()
+      if (!cancelled) {
+        setBooted(true)
+        setStatus('就绪')
+      }
+    }
+
+    // 监听器**先注册**，再问状态。
+    //
+    // 后端是「先置 ready 再发事件」（app.go），所以：
+    //   - 事件在监听器注册之后到 → 这里收到 → finish()
+    //   - 事件早于监听器发出（前端 JS 还没加载完，Wails 事件不重放）
+    //     → 那时 ready 已经是 true → 下面问一次就能问到 → finish()
+    // 两条路径用 loaded 互斥，reload() 只会跑一遍。
+    const offReady = onEvent('store:ready', () => {
+      void finish()
+    })
+    const offError = onEvent('store:error', (msg: string) => {
+      setStatus(`数据库打开失败：${msg}`)
+    })
+
+    // 兜底：最多问 3 次，间隔 150ms。
+    //
+    // 这里**不是**轮询等数据库（那是 store:ready 的活），
+    // 只是防「window.go 还没注入好、第一次调用直接抛异常」这种情况。
+    void (async () => {
+      for (let i = 0; i < 3; i++) {
+        if (cancelled || loaded) return
         try {
           if (await API.isReady()) {
-            await reload()
-            if (!cancelled) {
-              setBooted(true)
-              setStatus('就绪')
-            }
+            await finish()
             return
           }
         } catch {
           /* 后端还没起来，继续等 */
         }
-        await new Promise((r) => setTimeout(r, 30))
+        await new Promise((r) => setTimeout(r, 150))
       }
-      if (!cancelled) setStatus('数据库初始化超时')
-    }
-    boot()
-
-    const offReady = onEvent('store:ready', () => {
-      reload()
-      setBooted(true)
-      setStatus('就绪')
-    })
-    const offError = onEvent('store:error', (msg: string) => {
-      setStatus(`数据库打开失败：${msg}`)
-    })
+      if (!cancelled && !loaded) setStatus('数据库初始化超时')
+    })()
 
     return () => {
       cancelled = true
@@ -289,11 +306,17 @@ export default function App() {
       },
     )
 
+    // 托盘菜单点「部署历史」时后端发这个事件，让前端把历史弹窗打开。
+    const offOpenHistory = onEvent('ui:open-history', () => {
+      setDialog({ type: 'history' })
+    })
+
     return () => {
       offLog()
       offProgress()
       offStart()
       offDone()
+      offOpenHistory()
     }
   }, [])
 
@@ -323,9 +346,13 @@ export default function App() {
       return
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      // Ctrl+F 不再劫持到「侧边栏搜索」。
+      //
+      // WebView2 **没有**浏览器自带的查找栏（go-webview2 里没有任何
+      // FindBar API），所以「放行给浏览器」等于什么都不发生。
+      // 日志区才有几千行可找的内容 —— 焦点给日志搜索框才是对的。
       e.preventDefault()
-      searchRef.current?.focus()
-      searchRef.current?.select()
+      setLogSearchSignal((n) => n + 1)
       return
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && !inField) {
@@ -813,6 +840,14 @@ export default function App() {
             durationMs={durationMs}
             startupMs={startupMs}
             onClear={() => setLogs([])}
+            focusSearchSignal={logSearchSignal}
+            onExportLogs={(text) => {
+              API.saveLogFile(text)
+                .then((path) => {
+                  if (path) notify(`日志已导出：${path}`, 'ok')
+                })
+                .catch((e) => notify(`导出失败：${errText(e)}`, 'err'))
+            }}
             onCancel={() =>
               API.cancelDeploy()
                 .then(() => setStatus('正在取消…'))

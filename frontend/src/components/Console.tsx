@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
-import type { DeployMode, LogLine } from '../types'
-import { IconCheck, IconCopy, IconStop, IconTrash, IconX } from './Icon'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { filterLogs } from '../lib/logFilter'
+import type { DeployMode, LogLevel, LogLine } from '../types'
+import { IconCheck, IconCopy, IconDownload, IconSearch, IconStop, IconTrash, IconX } from './Icon'
 
 /** 部署步骤条。 */
 const STEPS = [
@@ -102,14 +103,41 @@ interface Props {
   onClear: () => void
   onCancel: () => void
   onDeploy: () => void
+  /**
+   * Ctrl+F 触发信号：父组件每按一次 Ctrl+F 就加一，
+   * 控制台据此把焦点放到搜索框（WebView2 没有浏览器自带的查找栏，
+   * 日志搜索框就是这里的"页面内查找"）。
+   */
+  focusSearchSignal: number
+  /** 导出日志：父组件负责弹「另存为」对话框并写文件。 */
+  onExportLogs: (text: string) => void
 }
 
 const RENDER_LIMIT = 900
+
+/**
+ * 日志级别过滤项。
+ *
+ * 「全部」之外按后端的 5 个级别给：info / cmd / ok / warn / err。
+ */
+const LEVEL_OPTIONS: Array<{ value: LogLevel | 'all'; label: string }> = [
+  { value: 'all', label: '全部级别' },
+  { value: 'err', label: '仅错误' },
+  { value: 'warn', label: '仅警告' },
+  { value: 'ok', label: '仅成功' },
+  { value: 'cmd', label: '仅命令' },
+  { value: 'info', label: '仅信息' },
+]
 
 export default function Console(p: Props) {
   const { logs, pct, phase, phaseState, running } = p
   const boxRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
+  const searchRef = useRef<HTMLInputElement>(null)
+
+  // 日志搜索与级别过滤。
+  const [query, setQuery] = useState('')
+  const [level, setLevel] = useState<LogLevel | 'all'>('all')
 
   // 步骤条只显示这次流程真实会走的步；探活关掉时再去掉最后一步。
   const allowed = MODE_STEPS[p.mode] ?? MODE_STEPS.full
@@ -118,13 +146,28 @@ export default function Console(p: Props) {
     (s) => (labels?.[s.key] ? { ...s, label: labels[s.key] } : s),
   )
 
+  /**
+   * 过滤后的日志。
+   *
+   * Maven 打包能刷几千行，出了错要在一堆输出里翻 —— 搜索 + 级别过滤
+   * 是刚需，不是锦上添花。过滤规则在 lib/logFilter.ts（纯函数，可单独验证）。
+   */
+  const filtered = useMemo(() => filterLogs(logs, query, level), [logs, query, level])
+
   // 只有当用户已经在底部时才自动跟随，避免打断向上翻阅
   useEffect(() => {
     const el = boxRef.current
     if (el && stickRef.current) {
       el.scrollTop = el.scrollHeight
     }
-  }, [logs])
+  }, [filtered.length])
+
+  // Ctrl+F 来了就把焦点放到搜索框（父组件用自增的信号通知）。
+  useEffect(() => {
+    if (!p.focusSearchSignal) return
+    searchRef.current?.focus()
+    searchRef.current?.select()
+  }, [p.focusSearchSignal])
 
   const onScroll = () => {
     const el = boxRef.current
@@ -132,12 +175,24 @@ export default function Console(p: Props) {
     stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
   }
 
+  /** 复制当前显示出来的那些行（没过滤时就是全部）。 */
   const copyAll = () => {
-    const text = logs.map((l) => `${l.ts}  ${l.text}`).join('\n')
+    const text = filtered.map((l) => `${l.ts}  ${l.text}`).join('\n')
     navigator.clipboard?.writeText(text)
   }
 
-  const visible = logs.length > RENDER_LIMIT ? logs.slice(-RENDER_LIMIT) : logs
+  /** 导出成文件：交给父组件弹「另存为」对话框。 */
+  const exportAll = () => {
+    const head =
+      `# 一键部署工具 部署日志\n` +
+      `# 导出时间：${new Date().toLocaleString('zh-CN')}\n` +
+      `# 共 ${filtered.length} 条\n\n`
+    const body = filtered.map((l) => `[${l.level}] ${l.ts}  ${l.text}`).join('\n')
+    p.onExportLogs(head + body)
+  }
+
+  const visible = filtered.length > RENDER_LIMIT ? filtered.slice(-RENDER_LIMIT) : filtered
+  const filtering = query.trim() !== '' || level !== 'all'
 
   const stepKey = phaseStep(phase, p.mode)
   const currentIndex = steps.findIndex((s) => s.key === stepKey)
@@ -223,10 +278,61 @@ export default function Console(p: Props) {
           <IconCopy size={13} />
           复制
         </button>
+        <button
+          className="btn btn-sm"
+          onClick={exportAll}
+          disabled={filtered.length === 0}
+          title={`把当前显示的 ${filtered.length} 条日志导出成文本文件`}
+        >
+          <IconDownload size={13} />
+          导出
+        </button>
         <button className="btn btn-sm" onClick={p.onClear} disabled={logs.length === 0}>
           <IconTrash size={13} />
           清空
         </button>
+      </div>
+
+      {/* 搜索 / 级别过滤 —— 几千行 Maven 输出里翻一条报错全靠它 */}
+      <div className="console-toolbar">
+        <div className="log-search">
+          <IconSearch size={13} />
+          <input
+            ref={searchRef}
+            className="log-search-input"
+            type="text"
+            value={query}
+            placeholder="搜索日志（Ctrl+F）"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setQuery('')
+                e.stopPropagation()
+              }
+            }}
+          />
+          {query !== '' && (
+            <button className="log-search-clear" onClick={() => setQuery('')} title="清空搜索">
+              <IconX size={12} />
+            </button>
+          )}
+        </div>
+        <select
+          className="select log-level-select"
+          value={level}
+          onChange={(e) => setLevel(e.target.value as LogLevel | 'all')}
+          title="按日志级别过滤"
+        >
+          {LEVEL_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+        <span className="spacer" />
+        <span className="log-count">
+          {filtering ? `${filtered.length} / ${logs.length} 条` : `${logs.length} 条`}
+        </span>
       </div>
 
       <div className="steps">
@@ -256,11 +362,15 @@ export default function Console(p: Props) {
 
       <div className="log" ref={boxRef} onScroll={onScroll}>
         {visible.length === 0 ? (
-          <div className="log-empty">
-            选中一个应用并点击「部署」
-            <br />
-            这里会实时显示每一步的输出
-          </div>
+          logs.length === 0 ? (
+            <div className="log-empty">
+              选中一个应用并点击「部署」
+              <br />
+              这里会实时显示每一步的输出
+            </div>
+          ) : (
+            <div className="log-empty">没有匹配的日志 —— 换个关键词或把级别过滤调成「全部级别」</div>
+          )
         ) : (
           visible.map((l) => (
             <div className={'log-row log-' + l.level} key={l.id}>

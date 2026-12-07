@@ -3,6 +3,9 @@ package sshx
 
 import (
 	"bytes"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -170,31 +173,47 @@ func (c *Conn) Close() error {
 // 传到一半失败（网络抖、进程被取消）时，直接写会在远端留下一个
 // 半截的 jar —— 下次启动脚本可能就跑这个坏包，而且没有任何报错。
 func (c *Conn) Upload(localPath, remotePath string, progress func(sent, total int64)) error {
+	_, err := c.UploadWithDigest(localPath, remotePath, progress)
+	return err
+}
+
+// UploadWithDigest 上传本地文件到远程路径，并**顺便**算出本地文件的校验和。
+//
+// 摘要在读取时顺手算，不额外再读一遍文件（jar 动辄几十上百 MB，
+// 多读一遍很慢）。
+//
+// 返回的摘要用来跟远端算出来的校验和比对 —— 只比大小发现不了
+// "大小一样但内容被截断/损坏"的情况。
+func (c *Conn) UploadWithDigest(localPath, remotePath string, progress func(sent, total int64)) (Digest, error) {
 	local, err := os.Open(localPath)
 	if err != nil {
-		return fmt.Errorf("打开本地文件失败: %w", err)
+		return Digest{}, fmt.Errorf("打开本地文件失败: %w", err)
 	}
 	defer local.Close()
 
 	info, err := local.Stat()
 	if err != nil {
-		return fmt.Errorf("读取本地文件信息失败: %w", err)
+		return Digest{}, fmt.Errorf("读取本地文件信息失败: %w", err)
 	}
 	total := info.Size()
 
 	tmpPath := remotePath + ".dt-tmp"
 	remote, err := c.sftp.Create(tmpPath)
 	if err != nil {
-		return fmt.Errorf("创建远程文件失败 (%s): %w", tmpPath, err)
+		return Digest{}, fmt.Errorf("创建远程文件失败 (%s): %w", tmpPath, err)
 	}
 	// 失败路径上把半截临时文件清掉，别在远端攒垃圾。
 	cleanupTmp := func() { _ = c.sftp.Remove(tmpPath) }
 
+	sha := sha256.New()
+	md := md5.New()
 	var written int64
 	buf := make([]byte, 256*1024)
 	for {
 		n, rerr := local.Read(buf)
 		if n > 0 {
+			sha.Write(buf[:n])
+			md.Write(buf[:n])
 			w, werr := remote.Write(buf[:n])
 			written += int64(w)
 			if progress != nil {
@@ -203,7 +222,7 @@ func (c *Conn) Upload(localPath, remotePath string, progress func(sent, total in
 			if werr != nil {
 				_ = remote.Close()
 				cleanupTmp()
-				return fmt.Errorf("写入远程文件失败: %w", werr)
+				return Digest{}, fmt.Errorf("写入远程文件失败: %w", werr)
 			}
 		}
 		if rerr == io.EOF {
@@ -212,13 +231,13 @@ func (c *Conn) Upload(localPath, remotePath string, progress func(sent, total in
 		if rerr != nil {
 			_ = remote.Close()
 			cleanupTmp()
-			return fmt.Errorf("读取本地文件失败: %w", rerr)
+			return Digest{}, fmt.Errorf("读取本地文件失败: %w", rerr)
 		}
 	}
 	// 必须先 Close 再 rename：SFTP 的写入在 Close 时才真正落盘。
 	if err := remote.Close(); err != nil {
 		cleanupTmp()
-		return fmt.Errorf("关闭远程文件失败: %w", err)
+		return Digest{}, fmt.Errorf("关闭远程文件失败: %w", err)
 	}
 
 	// 原子替换。个别 SFTP 服务端不允许 rename 覆盖已存在的目标
@@ -227,11 +246,14 @@ func (c *Conn) Upload(localPath, remotePath string, progress func(sent, total in
 		_ = c.sftp.Remove(remotePath)
 		if err2 := c.sftp.Rename(tmpPath, remotePath); err2 != nil {
 			cleanupTmp()
-			return fmt.Errorf("替换远程文件失败 (%s → %s): %v（重试: %w）",
+			return Digest{}, fmt.Errorf("替换远程文件失败 (%s → %s): %v（重试: %w）",
 				tmpPath, remotePath, err, err2)
 		}
 	}
-	return nil
+	return Digest{
+		SHA256: hex.EncodeToString(sha.Sum(nil)),
+		MD5:    hex.EncodeToString(md.Sum(nil)),
+	}, nil
 }
 
 // WriteFile 写一个小的文本文件到远程。

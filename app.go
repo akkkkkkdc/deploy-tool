@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -33,6 +34,12 @@ type App struct {
 	ready   bool
 	cancel  context.CancelFunc
 	running bool
+	// quitting 置位表示"用户已经明确要求退出"（托盘菜单的「退出」）。
+	//
+	// Wails 的 runtime.Quit 也会走 OnBeforeClose，而 OnBeforeClose 里
+	// 有"收进托盘"的逻辑 —— 不置这个位，退出请求会被当成"关窗口"，
+	// 结果程序永远退不掉。
+	quitting bool
 }
 
 // NewApp 创建应用实例。
@@ -517,7 +524,13 @@ func (b *logBatcher) flush() {
 func (a *App) ConfirmCloseIfRunning() bool {
 	a.mu.Lock()
 	running := a.running
+	quitting := a.quitting
 	a.mu.Unlock()
+	if quitting {
+		// 用户已经在托盘菜单里确认过退出了，别再问一遍
+		//（runtime.Quit 也会走 OnBeforeClose，不挡一下会弹两次）。
+		return false
+	}
 	if !running {
 		return false
 	}
@@ -749,6 +762,82 @@ func (a *App) ListJarVersions(appID int) ([]deploy.JarVersion, error) {
 }
 
 // ─── 辅助 ────────────────────────────────────────────────────────────────────
+
+// ShowMainWindow 把主窗口叫到前台（托盘图标用）。
+//
+// 窗口被收进托盘后，用户点托盘图标要能把它叫回来 ——
+// 这时窗口是隐藏的，ShowWindow(SW_SHOW) 那一路（单实例里）在
+// 隐藏状态下也能把窗口显示出来。
+func (a *App) ShowMainWindow() {
+	if a.ctx == nil {
+		return
+	}
+	runtime.WindowUnminimise(a.ctx)
+	runtime.WindowShow(a.ctx)
+}
+
+// OpenHistoryFromTray 打开部署历史弹窗（托盘菜单用）。
+func (a *App) OpenHistoryFromTray() {
+	if a.ctx == nil {
+		return
+	}
+	runtime.EventsEmit(a.ctx, "ui:open-history", map[string]any{})
+}
+
+// DeployRunning 当前有没有部署在跑。
+func (a *App) DeployRunning() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.running
+}
+
+// QuitFromTray 从托盘菜单退出程序。
+//
+// 部署还在跑的时候要先问一句 —— 静默杀掉正在跑的部署，
+// 远端会停在中间态，日志也全丢了。
+func (a *App) QuitFromTray() {
+	if a.DeployRunning() && a.ConfirmCloseIfRunning() {
+		// 用户点了「否」或者按了 Esc → 不退出。
+		return
+	}
+	a.mu.Lock()
+	a.quitting = true
+	a.mu.Unlock()
+	if a.ctx == nil {
+		return
+	}
+	runtime.Quit(a.ctx)
+}
+
+// SaveLogFile 把日志另存为文件（导出用）。
+//
+// 走系统的「另存为」对话框，用户自己决定存到哪、叫什么。
+// 返回空串表示用户取消了。
+func (a *App) SaveLogFile(content string) (string, error) {
+	name := fmt.Sprintf("deploy-log-%s.txt", time.Now().Format("20060102-150405"))
+	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "导出部署日志",
+		DefaultFilename: name,
+		Filters: []runtime.FileFilter{
+			{DisplayName: "文本文件 (*.txt)", Pattern: "*.txt"},
+			{DisplayName: "所有文件 (*.*)", Pattern: "*.*"},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(path) == "" {
+		return "", nil // 用户取消了
+	}
+	// 记事本之类的老程序认 UTF-8 BOM，Excel 打开也不会乱码。
+	if !strings.HasPrefix(content, "\ufeff") {
+		content = "\ufeff" + content
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return "", fmt.Errorf("写日志文件失败: %w", err)
+	}
+	return path, nil
+}
 
 // taskStateFor 把部署状态映射成"要不要闪任务栏"。
 //

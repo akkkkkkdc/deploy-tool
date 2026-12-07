@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build && node scripts/gzip-assets.mjs",
+    "check": "node scripts/check-log-filter.mjs",
+    "build": "tsc --noEmit && npm run check && vite build && node scripts/gzip-assets.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

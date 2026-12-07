@@ -335,6 +335,11 @@ func Run(ctx context.Context, opt Options) Result {
 	}
 	remoteJar := scriptDir + "/" + jarBase
 
+	// uploaded 记下这次上传的本地摘要与大小，校验步骤要拿它跟远端比。
+	// 只重启 / 回滚没有本地副本，这两项保持零值 —— 校验时只做存在性检查。
+	var uploaded sshx.Digest
+	var uploadedSize int64
+
 	switch {
 	case mode == ModeRollback:
 		progress(45, PhaseUpload)
@@ -357,7 +362,9 @@ func Run(ctx context.Context, opt Options) Result {
 		logf("info", "[%d/%d] 上传 Jar（%s）到 %s ...", next(), totalSteps, humanSize(jarInfo.Size()), remoteJar)
 
 		lastPct := -1
-		err = conn.Upload(jarPath, remoteJar, func(sent, total int64) {
+		// 上传时顺手算本地校验和：后面跟远端的比对，
+		// 才能发现「大小一样但内容被截断/损坏」。
+		digest, err := conn.UploadWithDigest(jarPath, remoteJar, func(sent, total int64) {
 			if total <= 0 {
 				return
 			}
@@ -373,6 +380,8 @@ func Run(ctx context.Context, opt Options) Result {
 		if err != nil {
 			return fail(log, progress, curPhase, "%s", err.Error())
 		}
+		uploaded = digest
+		uploadedSize = jarInfo.Size()
 		logf("ok", "[%d/%d] Jar 上传完成", step, totalSteps)
 
 	default:
@@ -402,13 +411,12 @@ func Run(ctx context.Context, opt Options) Result {
 	}
 
 	// ── 7. 校验远程文件 ────────────────────────────────────────────────────
+	//
+	// 以前这里跑的是 `ls -lh`：多起一个远端进程，而且只能看大小，
+	// 传输被截断（大小刚好对不上或文件损坏）根本发现不了。
+	// 现在分两层：SFTP stat 比精确字节数 + 远端算校验和跟本地比。
 	progress(75, PhaseVerify)
-	out, err := conn.ExecCapture(fmt.Sprintf("ls -lh %s", shQuote(remoteJar)))
-	if err != nil || strings.TrimSpace(out) == "" {
-		logf("warn", "[%d/%d] 远程文件校验未通过（%v）", next(), totalSteps, err)
-	} else {
-		logf("ok", "[%d/%d] 服务器文件确认：%s", step, totalSteps, strings.TrimSpace(out))
-	}
+	verifyRemoteJar(conn, remoteJar, uploaded, uploadedSize, log, next(), totalSteps)
 
 	// ── 8. 启动 ────────────────────────────────────────────────────────────
 	//
@@ -425,7 +433,9 @@ func Run(ctx context.Context, opt Options) Result {
 		logf("info", "[%d/%d] 未配置启动脚本，使用默认启动：%s", next(), totalSteps, DefaultStartDesc(jarBase))
 		scriptCmd = defaultStartCmd(scriptDir, jarBase)
 	} else {
-		logf("info", "[%d/%d] 执行 %s %s ...", step, totalSteps, shName, scriptArgs)
+		// 这里用 next() 而不是 step：校验那一步现在也会占一个编号，
+		// 不消费的话「执行脚本」会和「校验」显示同一个序号。
+		logf("info", "[%d/%d] 执行 %s %s ...", next(), totalSteps, shName, scriptArgs)
 		scriptCmd = fmt.Sprintf("cd %s && sh %s %s", shQuote(scriptDir), shQuote(shName), shQuote(scriptArgs))
 	}
 	fullCmd := fmt.Sprintf("bash -lc %s", shQuote(scriptCmd))
