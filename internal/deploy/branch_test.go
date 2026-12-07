@@ -199,3 +199,47 @@ func TestResolveBuildDirMissingBranch(t *testing.T) {
 		t.Fatalf("报错里应当带上分支名：%v", err)
 	}
 }
+
+// TestPlanBranchBuild 判断「这次要不要导分支副本」。
+//
+// 步骤条上「分支副本」那一格是**按这个判断结果**决定的，
+// 所以判断必须准：同分支不该多出那一格，跨分支必须有。
+func TestPlanBranchBuild(t *testing.T) {
+	dir := newBranchRepo(t) // 当前在 main，还有个 feature 分支
+
+	// 没指定分支 —— 不导
+	p := planBranchBuild(store.App{}, dir)
+	if p.NeedExport {
+		t.Error("没指定分支就不该导副本")
+	}
+
+	// 就是当前分支 —— 不导（就地打包，带上你本地没提交的改动）
+	p = planBranchBuild(store.App{Branch: "main"}, dir)
+	if p.NeedExport {
+		t.Error("同分支不该导副本")
+	}
+	if p.Current != "main" {
+		t.Errorf("当前分支读错了：%q", p.Current)
+	}
+	if p.Reason == "" {
+		t.Error("同分支也该有一句说明，界面上要显示")
+	}
+
+	// 别的分支 —— 要导
+	p = planBranchBuild(store.App{Branch: "feature"}, dir)
+	if !p.NeedExport {
+		t.Error("跨分支应当导副本")
+	}
+	if p.Current != "main" || p.Target != "feature" {
+		t.Errorf("分支读错了：本地 %q 目标 %q", p.Current, p.Target)
+	}
+
+	// 不是仓库 —— 不导，也不拦人
+	p = planBranchBuild(store.App{Branch: "feature"}, t.TempDir())
+	if p.NeedExport {
+		t.Error("不是仓库不该导副本")
+	}
+	if p.Warn == "" {
+		t.Error("读不到分支应当给一句警告")
+	}
+}

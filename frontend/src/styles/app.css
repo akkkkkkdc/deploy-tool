@@ -1455,6 +1455,54 @@ mark.hit {
   width: 34px;
 }
 
+/* ── 部署按钮（标准部署 + 下拉箭头） ──────────────────────────── */
+
+.deploy-split {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+/* 两个按钮拼成一个：左边的右边圆角、右边的左边圆角都去掉 */
+.deploy-split > .btn:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.deploy-split > .btn:last-child {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  padding: 0 9px;
+  /* 两块之间那道缝：深色压深色，比反色淡一点 */
+  border-left-color: rgba(0, 0, 0, 0.28);
+}
+
+.deploy-caret {
+  box-shadow: none;
+}
+
+/* ── 线上进程状态 ───────────────────────────────────────────── */
+
+.proc-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.proc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.proc-dot.on {
+  background: var(--ok);
+}
+
+.proc-dot.off {
+  background: var(--text-3);
+}
+
 .btn-block {
   width: 100%;
 }

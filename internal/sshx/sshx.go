@@ -323,6 +323,21 @@ func (c *Conn) WriteFile(remotePath, content string) error {
 	return nil
 }
 
+// RemoveFile 删掉一个远端文件。
+//
+// 走 SFTP 而不是远端 shell —— 删一个文件而已，
+// 没必要在服务器上起一个 rm 进程。
+// 文件不存在时不算错（调用方大多只是想「确保它没了」）。
+func (c *Conn) RemoveFile(remotePath string) error {
+	if err := c.sftp.Remove(remotePath); err != nil {
+		if _, statErr := c.sftp.Stat(remotePath); statErr != nil {
+			return nil
+		}
+		return fmt.Errorf("删除远程文件失败 (%s): %w", remotePath, err)
+	}
+	return nil
+}
+
 // ExecCapture 执行一条命令并返回标准输出。
 func (c *Conn) ExecCapture(cmd string) (string, error) {
 	session, err := c.client.NewSession()

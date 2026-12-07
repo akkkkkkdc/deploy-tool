@@ -93,7 +93,12 @@ export default function App() {
   const [selection, setSelection] = useState<Selection>(null)
   const [query, setQuery] = useState('')
   const [dialog, setDialog] = useState<DialogState>(null)
-  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
+  const [menu, setMenu] = useState<{
+    x: number
+    y: number
+    items: MenuItem[]
+    align?: 'left' | 'right'
+  } | null>(null)
 
   const [logs, setLogs] = useState<LogLine[]>([])
   const [pct, setPct] = useState(0)
@@ -104,6 +109,9 @@ export default function App() {
   // 两者分开，是为了让「部署结束后步骤条保持全绿」而不是重置成未开始。
   const [phase, setPhase] = useState('')
   const [phaseState, setPhaseState] = useState<'idle' | 'running' | 'done' | 'failed'>('idle')
+  // 本次部署要不要走「分支副本」这一步（本地分支和配置分支不一致时才有）。
+  // 它决定步骤条上多不多出那一格 —— 不该出现一个不会发生的步骤。
+  const [branchStep, setBranchStep] = useState(false)
   const [running, setRunning] = useState(false)
   const [status, setStatus] = useState('正在启动…')
   // 本次部署耗时：总耗时（点击部署 → 结束）与启动耗时（脚本跑完 → 探活通过）
@@ -279,6 +287,9 @@ export default function App() {
     const offProgress = onEvent('deploy:progress', (e: { pct: number; phase: string }) => {
       setPct(e.pct)
       setPhase(e.phase)
+      // 后端真的走到了「准备分支副本」这一步 —— 步骤条上那一格必须有。
+      // （正常情况下部署前的分支核对已经判过了，这里是兜底。）
+      if (e.phase === 'branch') setBranchStep(true)
     })
 
     const offStart = onEvent(
@@ -504,14 +515,42 @@ export default function App() {
           message: chk.message,
           confirmText: '仍然部署',
           onConfirm: () => {
+            // 这次要导分支副本 —— 步骤条上多出那一格。
+            setBranchStep(true)
             void runDeploy(a, mode, rollbackVersion)
           },
         })
         return
       }
     }
+    setBranchStep(false)
     await runDeploy(a, mode, rollbackVersion)
   }
+
+  /**
+   * 四种部署方式。
+   *
+   * 右键菜单和「部署」按钮旁边的下拉箭头用的是**同一份** ——
+   * 两处文案不一样的话，用户点哪个都要重新想一遍这是不是同一个东西。
+   */
+  const deployModeItems = (a: AppItem): MenuItem[] => [
+    { label: '部署此应用', icon: <IconRocket size={13} />, onClick: () => void doDeploy(a) },
+    {
+      label: '只上传现有 jar（跳过打包）',
+      icon: <IconLayers size={13} />,
+      onClick: () => void doDeploy(a, 'upload'),
+    },
+    {
+      label: '只重启（不打包不上传）',
+      icon: <IconPlug size={13} />,
+      onClick: () => void doDeploy(a, 'restart'),
+    },
+    {
+      label: '回滚到上一版',
+      icon: <IconHistory size={13} />,
+      onClick: () => void doRollback(a),
+    },
+  ]
 
   /**
    * 失败后重试：按上次的应用、同样的模式再来一遍。
@@ -546,10 +585,11 @@ export default function App() {
     notify('失败信息已复制到剪贴板', 'ok')
   }
 
-  /** 回滚到远端历史里的上一个版本（最新那一版）。 */
-  const doRollback = async (a: AppItem) => {    let versions: JarVersion[]
+  /** 回滚到远端历史里的上一版（比当前这一版更早的那一版）。 */
+  const doRollback = async (a: AppItem) => {
+    let versions: JarVersion[]
     try {
-      versions = await API.listJarVersions(a.id)
+      versions = (await API.listJarVersions(a.id)) ?? []
     } catch (e) {
       notify(`读取远端历史版本失败：${errText(e)}`, 'err')
       return
@@ -558,14 +598,34 @@ export default function App() {
       notify('远端还没有可回滚的历史版本 —— 每次覆盖 jar 之前会自动备份一份', 'info')
       return
     }
-    const v = versions[0]
+    // 挑「比当前这一版更早的那一版」。
+    //
+    // 不能简单取「最新的那个不是当前的」—— 那样退到 B 之后再点一次会退到 A，
+    // 第三次又弹回 B（往回弹），越点越乱。
+    //
+    // 版本按**构建时间**排序（备份时 cp -p 保留了原 jar 的修改时间），
+    // 所以「更早」= 修改时间更小。
+    const cur = versions.find((x) => x.current)
+    const v = cur
+      ? versions.find((x) => !x.current && x.mtimeUnix < cur.mtimeUnix)
+      : // 还没回滚过（当前跑的是新部署的那版）→ 退到历史里最新的一版
+        versions.find((x) => !x.current)
+    if (!v) {
+      notify(
+        cur
+          ? '已经是最早的一版了，没有更早的版本可以退回去了'
+          : '当前跑着的已经是历史里最新的一版，没有更早的版本可以退回去了',
+        'info',
+      )
+      return
+    }
     const when = new Date(v.mtimeUnix * 1000).toLocaleString('zh-CN')
     setDialog({
       type: 'confirm',
       title: '回滚到上一版',
       message: `将把远端的 ${a.jarName} 换回 ${when} 备份的版本（${fmtBytes(v.size)}），然后重新启动。`,
       confirmText: '回滚并重启',
-      onConfirm: () => doDeploy(a, 'rollback', v.file),
+      onConfirm: () => void doDeploy(a, 'rollback', v.file),
     })
   }
 
@@ -681,22 +741,8 @@ export default function App() {
       })
     } else {
       const a = apps.find((v) => v.id === sel.id)
-      items.push({ label: '部署此应用', icon: <IconRocket size={13} />, onClick: () => a && doDeploy(a) })
-      items.push({
-        label: '只上传现有 jar（跳过打包）',
-        icon: <IconLayers size={13} />,
-        onClick: () => a && doDeploy(a, 'upload'),
-      })
-      items.push({
-        label: '只重启（不打包不上传）',
-        icon: <IconPlug size={13} />,
-        onClick: () => a && doDeploy(a, 'restart'),
-      })
-      items.push({
-        label: '回滚到上一版',
-        icon: <IconHistory size={13} />,
-        onClick: () => a && doRollback(a),
-      })
+      // 前四项和「部署」按钮旁边的下拉菜单完全一致 —— 同一份 deployModeItems。
+      if (a) items.push(...deployModeItems(a))
       items.push({
         label: '编辑应用',
         icon: <IconPackage size={13} />,
@@ -924,6 +970,9 @@ export default function App() {
             settings={settings}
             running={running}
             onDeploy={doDeploy}
+            onDeployMenu={(app, x, y) =>
+              setMenu({ x, y, items: deployModeItems(app), align: 'right' })
+            }
             onReveal={(p) =>
               API.revealPath(p)
                 .then(() => notify(`已在文件资源管理器中打开：${p}`, 'ok'))
@@ -946,6 +995,7 @@ export default function App() {
             hasApp={!!selectedApp}
             hasProbe={!!selectedApp?.probeEnabled}
             mode={deployMode}
+            branchStep={branchStep}
             probeEnabled={!!selectedApp?.probeEnabled}
             onToggleProbe={toggleProbe}
             startupSource={startupSource}

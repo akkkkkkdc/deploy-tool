@@ -5,6 +5,7 @@ import { IconCheck, IconCopy, IconDownload, IconRefresh, IconSearch, IconStop, I
 
 /** 部署步骤条。 */
 const STEPS = [
+  { key: 'branch', label: '分支副本' },
   { key: 'maven', label: '打包' },
   { key: 'find_jar', label: '定位' },
   { key: 'upload', label: '上传' },
@@ -19,9 +20,13 @@ const STEPS = [
  *
  * 只重启时不该出现「打包 / 定位 / 上传」—— 步骤条上摆着几步根本不会发生的步骤，
  * 用户会以为工具跳过了它们。
+ *
+ * 「分支副本」更特殊：它只在**本地分支和配置分支不一致**时才走。
+ * 那时候由后端推进 branch 阶段、前端把它记下来（见 branchStep），
+ * 这一格才出现在步骤条上 —— 不出现的时候它压根不是一步。
  */
 const MODE_STEPS: Record<DeployMode, string[]> = {
-  full: ['maven', 'find_jar', 'upload', 'record', 'verify', 'script', 'probe'],
+  full: ['branch', 'maven', 'find_jar', 'upload', 'record', 'verify', 'script', 'probe'],
   upload: ['find_jar', 'upload', 'record', 'verify', 'script', 'probe'],
   restart: ['script', 'probe'],
   rollback: ['upload', 'record', 'verify', 'script', 'probe'],
@@ -50,6 +55,7 @@ function phaseStep(phase: string, mode: DeployMode): string {
 const PHASE_TEXT: Record<string, string> = {
   prepare: '检查本地环境与配置',
   connect: '建立连接',
+  branch: '准备分支副本',
   maven: 'Maven 打包中',
   find_jar: '定位 Jar',
   upload: '上传 Jar',
@@ -84,6 +90,14 @@ interface Props {
   hasProbe: boolean
   /** 本次部署走的哪种模式（决定步骤条上该显示哪几步）。 */
   mode: DeployMode
+  /**
+   * 本次部署要不要走「分支副本」这一步。
+   *
+   * 只有本地分支和配置分支不一致时才是 true。
+   * 这一格只在这一步真的会发生时才出现在步骤条上 ——
+   * 摆着一格不会发生的步骤，用户会以为工具跳过了它。
+   */
+  branchStep?: boolean
   /** 探活开关的当前状态（控制台右上角那个按钮）。 */
   probeEnabled: boolean
   /** 点击切换当前应用的启动探活开关。 */
@@ -161,11 +175,16 @@ export default function Console(p: Props) {
   const [winStart, setWinStart] = useState(0)
 
   // 步骤条只显示这次流程真实会走的步；探活关掉时再去掉最后一步。
+  //
+  // 「分支副本」只有真的要导分支时才出现（branchStep）。
   const allowed = MODE_STEPS[p.mode] ?? MODE_STEPS.full
   const labels = MODE_LABEL[p.mode]
-  const steps = STEPS.filter((s) => allowed.includes(s.key) && (p.hasProbe || s.key !== 'probe')).map(
-    (s) => (labels?.[s.key] ? { ...s, label: labels[s.key] } : s),
-  )
+  const steps = STEPS.filter(
+    (s) =>
+      allowed.includes(s.key) &&
+      (s.key !== 'branch' || p.branchStep === true) &&
+      (p.hasProbe || s.key !== 'probe'),
+  ).map((s) => (labels?.[s.key] ? { ...s, label: labels[s.key] } : s))
 
   /**
    * 过滤后的日志。

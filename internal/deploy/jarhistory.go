@@ -14,13 +14,55 @@ import (
 // 布局：<部署目录>/.dt-history/<jar 名>.<unix 时间戳>
 // 每次覆盖远端 jar 之前先把它拷进来一份，删掉超过保留数量的旧版本。
 
+// jarHistoryCurrent 记着「当前跑着的这一版是哪个历史文件」。
+//
+// 为什么需要它：回滚**不删历史**（这样还能再往前回滚），所以不加标记的话，
+// 「回滚到上一版」第二次点下去还是回到同一个文件 ——
+// 界面上看着像按钮没生效。标记出当前这一版，
+// 界面才能挑「比当前更旧的那一版」，一次回退一格。
+//
+// 这个文件名不在 <jar 名>.* 的匹配范围内，不会被保留数量的修剪误删。
+const jarHistoryCurrent = ".current"
+
+// currentVersionFile 读当前版本标记（没有就是空串）。
+func currentVersionFile(conn *sshx.Conn, dir string) string {
+	data, err := conn.ReadFile(sshx.JoinRemote(dir, jarHistoryDir+"/"+jarHistoryCurrent), 256)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// markCurrentVersion 记下「现在跑的是哪个历史版本」。
+func markCurrentVersion(conn *sshx.Conn, dir, version string) error {
+	return conn.WriteFile(sshx.JoinRemote(dir, jarHistoryDir+"/"+jarHistoryCurrent), version)
+}
+
+// clearCurrentVersion 抹掉标记 —— 新的 jar 装上去之后，当前这一版不再是历史版本。
+func clearCurrentVersion(conn *sshx.Conn, dir string) {
+	_ = conn.RemoveFile(sshx.JoinRemote(dir, jarHistoryDir+"/"+jarHistoryCurrent))
+}
+
 // archiveRemoteJar 把远端现有的 jar 存一份进历史目录，并修剪旧版本。
 //
 // 远端还没有这个 jar（第一次部署）时直接返回 nil —— 那不是错误。
 //
+// 当前跑的这一版已经在历史里时（上次是回滚回去的）**不再备一份** ——
+// 否则历史里会出现两个一模一样的文件，版本列表看着像乱了。
+//
 // 失败**不阻塞部署**（调用方只记一条 warn）：备份不上只是回滚会少一个版本，
 // 不能因为它把整次部署搞黄。
 func archiveRemoteJar(conn *sshx.Conn, dir, jarBase string) error {
+	// 当前这一版已经在历史里 → 不用再备，清掉标记就行。
+	if cur := currentVersionFile(conn, dir); cur != "" {
+		if _, err := conn.Stat(sshx.JoinRemote(dir, jarHistoryDir+"/"+cur)); err == nil {
+			clearCurrentVersion(conn, dir)
+			return nil
+		}
+		// 标记指向的文件没了（被保留数量修剪掉了）→ 当作没有标记。
+		clearCurrentVersion(conn, dir)
+	}
+
 	// 文件名里的时间戳是 10 位 unix 秒，同位数下字典序 == 数值序，
 	// 所以 sort -r 就是「新的在前」。
 	script := fmt.Sprintf(`set -e
@@ -50,6 +92,7 @@ echo ok`,
 // 半截 jar，下一次启动就跑这个坏包了。mv 在同一文件系统内是原子的。
 //
 // 历史条目**不删** —— 回滚之后还能再往前回滚。
+// 换完之后记下「现在跑的是这一版」，界面才知道下一格该退到哪。
 func restoreRemoteJar(conn *sshx.Conn, dir, jarBase, version string) error {
 	v := strings.TrimSpace(version)
 	if v == "" {
@@ -74,10 +117,15 @@ echo ok`,
 	if err != nil {
 		return fmt.Errorf("%v（远端输出：%s）", err, strings.TrimSpace(out))
 	}
+	// 标记写不上不算失败 —— 回滚本身已经成功了。
+	_ = markCurrentVersion(conn, dir, v)
 	return nil
 }
 
 // ListRemoteJarVersions 列出远端历史里这个 jar 的所有版本，**新的在前**。
+//
+// Current 为 true 的那个是「当前跑着的这一版」——
+// 界面挑「上一版」时要跳过它。
 //
 // 历史目录不存在或一个版本都没有时返回空切片，不是错误 ——
 // 「没有可回滚的版本」是正常状态，交给调用方去提示用户。
@@ -99,7 +147,10 @@ done`,
 		return nil, fmt.Errorf("读取远端历史版本失败: %w", err)
 	}
 
-	var versions []JarVersion
+	cur := currentVersionFile(conn, dir)
+	// 空切片而不是 nil —— nil 序列化成 JSON 的 null，
+	// 前端 versions.length 会直接抛异常。
+	versions := []JarVersion{}
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimRight(line, "\r")
 		parts := strings.Split(strings.TrimSpace(line), "\t")
@@ -108,7 +159,12 @@ done`,
 		}
 		mtime, _ := strconv.ParseInt(parts[1], 10, 64)
 		size, _ := strconv.ParseInt(parts[2], 10, 64)
-		versions = append(versions, JarVersion{File: parts[0], MtimeUnix: mtime, Size: size})
+		versions = append(versions, JarVersion{
+			File:      parts[0],
+			MtimeUnix: mtime,
+			Size:      size,
+			Current:   parts[0] == cur,
+		})
 	}
 	sort.Slice(versions, func(i, j int) bool { return versions[i].MtimeUnix > versions[j].MtimeUnix })
 	return versions, nil

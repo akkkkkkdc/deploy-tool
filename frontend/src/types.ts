@@ -202,6 +202,8 @@ export interface JarVersion {
   mtimeUnix: number
   /** 字节数。 */
   size: number
+  /** true = 当前跑着的就是这一版（选「上一版」时要跳过它）。 */
+  current: boolean
 }
 
 export interface LogLine {
@@ -285,6 +287,10 @@ export interface RemoteProcessStatus {
   alive: boolean
   /** 补充说明。 */
   note: string
+  /** 凭什么这么判断的：'pid 文件' / '进程扫描' / ''（没判断出来）。 */
+  source: string
+  /** 进程正在监听的端口（扫进程时才有）。 */
+  ports: number[]
 }
 
 export type Selection =

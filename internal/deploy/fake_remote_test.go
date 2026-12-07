@@ -337,7 +337,7 @@ func TestCheckRemoteProcessAgainstFakeServer(t *testing.T) {
 	conn := dialFake(t, fr)
 	dir := fakeserver.RemotePath(appDir)
 
-	st := CheckRemoteProcess(conn, dir)
+	st := CheckRemoteProcess(conn, dir, "industry.jar")
 	if st.PID != 12345 {
 		t.Errorf("pid 应为 12345，实际 %d（%q）", st.PID, st.Note)
 	}
@@ -347,8 +347,11 @@ func TestCheckRemoteProcessAgainstFakeServer(t *testing.T) {
 	if st.PIDFile != "application.pid" {
 		t.Errorf("pid 文件名不对：%q", st.PIDFile)
 	}
+	if st.Source != "pid 文件" {
+		t.Errorf("有 pid 文件时依据应当是「pid 文件」，实际 %q", st.Source)
+	}
 
-	// 只应该发过 kill -0，不能把别的东西丢到远端去。
+	// 有 pid 文件就不该再费劲扫进程 —— 只应该发过 kill -0。
 	for _, cmd := range fr.Executed() {
 		if !strings.Contains(cmd, "kill -0") {
 			t.Errorf("不该执行别的命令：%q", cmd)
@@ -366,7 +369,7 @@ func TestCheckRemoteProcessDead(t *testing.T) {
 	defer fr.Close()
 	conn := dialFake(t, fr)
 
-	st := CheckRemoteProcess(conn, fakeserver.RemotePath(appDir))
+	st := CheckRemoteProcess(conn, fakeserver.RemotePath(appDir), "industry.jar")
 	if st.Alive {
 		t.Errorf("进程不该是活的")
 	}
@@ -378,7 +381,11 @@ func TestCheckRemoteProcessDead(t *testing.T) {
 	}
 }
 
-// TestCheckRemoteProcessNoPID 没有 pid 文件。
+// TestCheckRemoteProcessNoPID 没有 pid 文件 —— 改按进程扫。
+//
+// 这一条是新增能力的关键：工具自带的启动脚本模板就是按端口找进程的，
+// 很多用户的部署目录里根本没有 pid 文件。只认 pid 文件的话，
+// 对这些用户永远只能回答「不知道」。
 func TestCheckRemoteProcessNoPID(t *testing.T) {
 	appDir := buildFakeTree(t)
 	if err := os.Remove(filepath.Join(appDir, "application.pid")); err != nil {
@@ -391,11 +398,42 @@ func TestCheckRemoteProcessNoPID(t *testing.T) {
 	defer fr.Close()
 	conn := dialFake(t, fr)
 
-	st := CheckRemoteProcess(conn, fakeserver.RemotePath(appDir))
-	if st.Alive {
-		t.Errorf("没有 pid 文件就不该说进程活着")
+	st := CheckRemoteProcess(conn, fakeserver.RemotePath(appDir), "industry.jar")
+	if !st.Alive {
+		t.Errorf("扫到进程就该说它活着：%q", st.Note)
 	}
-	if !strings.Contains(st.Note, "没有 pid 文件") {
+	if st.PID != 12345 {
+		t.Errorf("pid 应为 12345，实际 %d", st.PID)
+	}
+	if st.Source != "进程扫描" {
+		t.Errorf("没有 pid 文件时依据应当是「进程扫描」，实际 %q", st.Source)
+	}
+	if len(st.Ports) == 0 {
+		t.Errorf("扫进程时应当顺便报出监听端口")
+	}
+}
+
+// TestCheckRemoteProcessNoPIDNoProcess 没有 pid 文件，也没有进程在跑。
+func TestCheckRemoteProcessNoPIDNoProcess(t *testing.T) {
+	appDir := buildFakeTree(t)
+	if err := os.Remove(filepath.Join(appDir, "application.pid")); err != nil {
+		t.Fatalf("删 pid 文件失败: %v", err)
+	}
+	fr, err := fakeserver.Start(filepath.Dir(appDir), 0) // 0 = 没有任何 pid 算活着
+	if err != nil {
+		t.Fatalf("起假服务器失败: %v", err)
+	}
+	defer fr.Close()
+	conn := dialFake(t, fr)
+
+	st := CheckRemoteProcess(conn, fakeserver.RemotePath(appDir), "industry.jar")
+	if st.Alive {
+		t.Errorf("没有进程就不该说它活着")
+	}
+	if st.PID != 0 {
+		t.Errorf("pid 应当是 0，实际 %d", st.PID)
+	}
+	if !strings.Contains(st.Note, "扫不到") {
 		t.Errorf("提示不对：%q", st.Note)
 	}
 }

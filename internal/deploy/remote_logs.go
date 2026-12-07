@@ -116,6 +116,10 @@ type RemoteProcessStatus struct {
 	Alive bool `json:"alive"`
 	// Note 补充说明（比如 pid 文件读到了但进程已经没了）。
 	Note string `json:"note"`
+	// Source 凭什么这么判断的："pid 文件" / "进程扫描" / ""（没判断出来）。
+	Source string `json:"source"`
+	// Ports 进程正在监听的端口（扫进程时才有）。
+	Ports []int `json:"ports"`
 }
 
 // ListRemoteLogFiles 列出远端部署目录下的日志文件。
@@ -132,7 +136,9 @@ func ListRemoteLogFiles(conn *sshx.Conn, dir string) ([]RemoteLogFile, error) {
 	}
 
 	seen := map[string]bool{}
-	var out []RemoteLogFile
+	// 空切片而不是 nil —— nil 序列化成 JSON 的 null，
+	// 前端 list.sort / files.length 会直接抛异常。
+	out := []RemoteLogFile{}
 
 	add := func(rel string, e sshx.RemoteEntry, archived bool) {
 		if e.IsDir || !isLogFile(e.Name) {
@@ -614,49 +620,6 @@ func looksLikePartialUTF8(tail string) bool {
 		}
 	}
 	return true
-}
-
-// CheckRemoteProcess 查远端应用进程还在不在。
-//
-// 靠部署目录里的 application.pid（Spring Boot 常见写法）：
-// 读到 pid 再用 kill -0 探一下 —— 那个进程号是纯数字，命令拼接没有风险。
-func CheckRemoteProcess(conn *sshx.Conn, dir string) RemoteProcessStatus {
-	st := RemoteProcessStatus{}
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		st.Note = "未配置远端部署目录"
-		return st
-	}
-
-	for _, name := range []string{"application.pid", "app.pid", "run.pid"} {
-		full := sshx.JoinRemote(dir, name)
-		data, err := conn.ReadFile(full, 64)
-		if err != nil {
-			continue
-		}
-		pid, perr := strconv.Atoi(strings.TrimSpace(string(data)))
-		if perr != nil || pid <= 0 {
-			continue
-		}
-		st.PIDFile = name
-		st.PID = pid
-		// kill -0 只做权限/存在性检查，不发信号。
-		out, err := conn.ExecCapture(fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", pid))
-		if err == nil {
-			if strings.TrimSpace(out) == "alive" {
-				st.Alive = true
-				st.Note = "进程在运行"
-			} else {
-				st.Note = "pid 文件还在，但进程已经不在了"
-			}
-		} else {
-			st.Note = "无法确认进程状态"
-		}
-		return st
-	}
-
-	st.Note = "部署目录里没有 pid 文件"
-	return st
 }
 
 // remoteLogPathJoin 拼远端日志的完整路径（给下载用）。

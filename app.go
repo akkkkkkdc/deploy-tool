@@ -1070,7 +1070,7 @@ func (a *App) RemoteStatus(appID int) (deploy.RemoteProcessStatus, error) {
 	if dir == "" {
 		return deploy.RemoteProcessStatus{}, fmt.Errorf("未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
 	}
-	return deploy.CheckRemoteProcess(conn, dir), nil
+	return deploy.CheckRemoteProcess(conn, dir, ap.JarName), nil
 }
 
 // ─── 辅助 ────────────────────────────────────────────────────────────────────

@@ -1,8 +1,12 @@
-import type { AppItem, Selection, Server, Settings } from '../types'
+import { useState } from 'react'
+import { API, errText } from '../api'
+import type { AppItem, RemoteProcessStatus, Selection, Server, Settings } from '../types'
 import {
+  IconChevron,
   IconFolderOpen,
   IconLog,
   IconPackage,
+  IconRefresh,
   IconRocket,
 } from './Icon'
 
@@ -13,6 +17,8 @@ interface Props {
   settings: Settings
   running: boolean
   onDeploy: (app: AppItem) => void
+  /** 打开「其它部署方式」菜单（只上传 / 只重启 / 回滚）。 */
+  onDeployMenu?: (app: AppItem, x: number, y: number) => void
   onReveal: (path: string) => void
   onSelect: (s: Selection) => void
   /** 打开远端日志浏览器。 */
@@ -45,6 +51,78 @@ function PathCell({
         <IconFolderOpen size={13} />
       </button>
     </span>
+  )
+}
+
+/**
+ * 「线上进程」状态行。
+ *
+ * 不部署的时候也能知道线上那个 jar 进程还活着没有 ——
+ * 连上去查一次：先看部署目录里的 pid 文件，没有就按 jar 名扫进程
+ * （工具自带的启动脚本模板就是按端口找进程的，很多部署目录里根本没有 pid 文件）。
+ *
+ * 单独拎成一个组件：它有自己的状态（查一次才知道），
+ * 而 DetailPanel 里有多处提前 return，hook 必须在那些 return 之前调 ——
+ * 放在子组件里就没这个约束了。
+ */
+function ProcessRow({ app }: { app: AppItem }) {
+  const [st, setSt] = useState<RemoteProcessStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+
+  const check = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      setSt(await API.remoteStatus(app.id))
+    } catch (e) {
+      setErr(errText(e))
+      setSt(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <dt>线上进程</dt>
+      <dd>
+        <span className="proc-state">
+          {st ? (
+            st.alive ? (
+              <>
+                <span className="proc-dot on" />
+                运行中
+                {st.pid > 0 && <span className="mono"> PID {st.pid}</span>}
+                {st.ports?.length > 0 && (
+                  <span className="muted"> · 监听 {(st.ports ?? []).join(', ')}</span>
+                )}
+                {st.source && <span className="muted"> · 依据 {st.source}</span>}
+              </>
+            ) : (
+              <>
+                <span className="proc-dot off" />
+                未运行
+                <span className="muted"> · {st.note}</span>
+              </>
+            )
+          ) : err ? (
+            <span className="muted">查不到：{err}</span>
+          ) : (
+            <span className="muted">未查询</span>
+          )}
+          <button
+            className="btn btn-sm btn-icon"
+            onClick={() => void check()}
+            disabled={busy}
+            title="连到服务器上查一下这个应用还活着没有"
+            aria-label="查询线上进程状态"
+          >
+            <IconRefresh size={13} />
+          </button>
+        </span>
+      </dd>
+    </>
   )
 }
 
@@ -157,15 +235,31 @@ export default function DetailPanel(p: Props) {
             <IconLog size={14} />
             远端日志
           </button>
-          <button
-            className="btn btn-primary btn-lg"
-            disabled={p.running}
-            onClick={() => p.onDeploy(a)}
-            title="Ctrl + D"
-          >
-            <IconRocket size={15} />
-            部署
-          </button>
+          {/* 部署按钮 + 下拉箭头：默认就是标准部署，另外三种方式收在箭头里。 */}
+          <div className="deploy-split">
+            <button
+              className="btn btn-primary btn-lg"
+              disabled={p.running}
+              onClick={() => p.onDeploy(a)}
+              title="Ctrl + D（重新打包 + 上传 + 重启）"
+            >
+              <IconRocket size={15} />
+              部署
+            </button>
+            <button
+              className="btn btn-primary btn-lg deploy-caret"
+              disabled={p.running}
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect()
+                // 传右边缘：菜单往左展开，不会贴着窗口右边被挤窄。
+                p.onDeployMenu?.(a, r.right, r.bottom)
+              }}
+              title="其它部署方式：只上传 / 只重启 / 回滚"
+              aria-label="其它部署方式"
+            >
+              <IconChevron size={13} />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -180,6 +274,7 @@ export default function DetailPanel(p: Props) {
           </dd>
           <dt>远端部署目录</dt>
           <dd className="mono">{a.serverPath || <span className="muted">未设置</span>}</dd>
+          <ProcessRow app={a} />
           <dt>启动脚本</dt>
           <dd className="mono">
             {a.shName} {a.scriptArgs}

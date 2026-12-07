@@ -34,6 +34,12 @@ const (
 	// PhasePrepare 本地项目路径预检（还没开始连服务器）。
 	PhasePrepare = "prepare"
 	PhaseConnect = "connect"
+	// PhaseBranch 准备分支副本：本地在别的分支上时，
+	// 把目标分支的已提交内容导到临时目录再打包。
+	//
+	// 它是独立的一步，不是「打包」里的一句附注 ——
+	// 用户要在控制台里看见导出了什么、导到哪、多久。
+	PhaseBranch  = "branch"
 	PhaseMaven   = "maven"
 	PhaseFindJar = "find_jar"
 	PhaseUpload  = "upload"
@@ -101,6 +107,10 @@ type JarVersion struct {
 	MtimeUnix int64 `json:"mtimeUnix"`
 	// Size 字节数。
 	Size int64 `json:"size"`
+	// Current true = 当前跑着的就是这一版。
+	//
+	// 「回滚到上一版」要跳过它 —— 否则连点两次还是回到同一个文件。
+	Current bool `json:"current"`
 }
 
 // Options 一次部署的全部输入。
@@ -209,6 +219,19 @@ func Run(ctx context.Context, opt Options) Result {
 	if app.ProbeEnabled {
 		totalSteps++
 	}
+
+	// 分支副本要不要做，先问清楚 —— 步骤条上有没有这一步，取决于它。
+	//
+	// 这里只判断不导出（导出要花几秒到几十秒），而且判断的结果同时决定
+	// 「步骤总数」：跨分支打包比同分支多一步。
+	plan := branchPlan{}
+	if needsBuild {
+		plan = planBranchBuild(app, projectPath)
+		if plan.NeedExport {
+			totalSteps++
+		}
+	}
+
 	step := 0
 	next := func() int { step++; return step }
 
@@ -243,17 +266,29 @@ func Run(ctx context.Context, opt Options) Result {
 		if err := ctx.Err(); err != nil {
 			return cancelled(log, progress, curPhase)
 		}
+
+		// 分支副本是**独立的一步**。
+		//
+		// 用户在控制台里能看见：本地在哪个分支、这次打的是哪个分支、
+		// 副本导到哪、多久 —— 而不是一句混在 Maven 输出里的附注。
+		if plan.NeedExport {
+			progress(6, PhaseBranch)
+			logf("info", "[%d/%d] 准备分支副本：本地 %s → 目标 %s（用该分支已提交的内容）",
+				next(), totalSteps, plan.Current, plan.Target)
+			t0 := time.Now()
+			bp, cleanup, err := applyBranchPlan(projectPath, plan, logf)
+			if err != nil {
+				return fail(log, progress, curPhase, "%s", err.Error())
+			}
+			defer cleanup()
+			buildPath = bp
+			logf("ok", "  分支副本就绪：%s（耗时 %.1f 秒）", bp, time.Since(t0).Seconds())
+		} else {
+			logBranchPlan(plan, logf)
+		}
+
 		progress(12, PhaseMaven)
 		logf("info", "[%d/%d] Maven 打包中（%s）…", next(), totalSteps, mavenModeDesc(opt.Settings))
-
-		// 分支不是当前分支时，打包在「导出出来的那个分支副本」里跑 ——
-		// 用户的工作目录一点没动。详见 resolveBuildDir。
-		bp, cleanup, err := resolveBuildDir(app, projectPath, logf)
-		if err != nil {
-			return fail(log, progress, curPhase, "%s", err.Error())
-		}
-		defer cleanup()
-		buildPath = bp
 
 		cmd, err := buildMavenCmd(ctx, opt.Settings, app.MavenModule)
 		if err != nil {
@@ -710,6 +745,70 @@ func mavenEnv(base []string, jdkHome string) []string {
 
 // ─── 分支打包 ────────────────────────────────────────────────────────────────
 
+// branchPlan 这次打包要不要先把目标分支导到临时目录。
+//
+// 判断和导出分成两步：判断很便宜（读一次 git 分支），导出很贵
+// （git archive + 解压，几秒到几十秒）。步骤条上要不要多出「分支副本」
+// 这一格，取决于判断的结果，所以判断必须发生在部署开始之前。
+type branchPlan struct {
+	// NeedExport 这次要不要先把目标分支导到临时目录。
+	NeedExport bool
+	// Current 本地当前分支（读得到才有值）。
+	Current string
+	// Target 目标分支 —— 应用里配的那个。
+	Target string
+	// Reason 为什么不用分支副本（说给用户听的一句话）。
+	Reason string
+	// Warn 读分支时出的问题（不是仓库 / 没装 git）—— 不拦人，只是说一声。
+	Warn string
+}
+
+// planBranchBuild 判断这次打包要不要用分支副本。
+//
+// 只判断，不导出。任何读不到的情况都退回「就地打包」，绝不拦着用户部署。
+func planBranchBuild(app store.App, projectPath string) branchPlan {
+	p := branchPlan{Target: strings.TrimSpace(app.Branch)}
+	if p.Target == "" {
+		p.Reason = "未指定部署分支，直接用当前工作目录打包。"
+		return p
+	}
+	cur, err := gitx.CurrentBranch(projectPath)
+	if err != nil {
+		// 不是仓库 / 没装 git —— 选不了分支而已，不该拦人。
+		p.Warn = fmt.Sprintf("读不到分支信息（%v），改用当前目录内容打包", err)
+		p.Reason = "本次按「" + p.Target + "」分支打包。"
+		return p
+	}
+	p.Current = cur
+	if cur == p.Target {
+		p.Reason = "本地就在「" + p.Target + "」分支上，直接用当前工作目录打包。"
+		return p
+	}
+	p.NeedExport = true
+	return p
+}
+
+// applyBranchPlan 按计划导出分支副本，返回导出目录与清理函数。
+//
+// NeedExport 为 false 时原样返回 projectPath（就地打包，老行为）。
+func applyBranchPlan(projectPath string, plan branchPlan, logf func(level, format string, a ...any)) (string, func(), error) {
+	noop := func() {}
+	if !plan.NeedExport {
+		return projectPath, noop, nil
+	}
+	dir, cleanup, err := gitx.ExportBranch(projectPath, plan.Target)
+	if err != nil {
+		return "", noop, err
+	}
+	// 临时目录删不掉（部署中途取消、maven 的 java 子进程还占着文件）时
+	// 说一声 —— 不然 %TEMP% 里会越积越多。
+	return dir, func() {
+		if err := cleanup(); err != nil {
+			logf("warn", "临时目录没删干净（%v）：%s", err, dir)
+		}
+	}, nil
+}
+
 // resolveBuildDir 决定 Maven 在哪个目录里跑，返回该目录与清理函数。
 //
 // 应用可以指定一个分支。指定分支和当前分支**不一样**时，把该分支的已提交内容
@@ -724,33 +823,22 @@ func mavenEnv(base []string, jdkHome string) []string {
 //   - 指定的分支就是当前分支（就地打包，包含你本地的未提交改动）；
 //   - 这个目录不是 Git 仓库 / 本机没装 git。
 func resolveBuildDir(app store.App, projectPath string, logf func(level, format string, a ...any)) (string, func(), error) {
-	noop := func() {}
-	branch := strings.TrimSpace(app.Branch)
-	if branch == "" {
-		return projectPath, noop, nil
-	}
-	cur, err := gitx.CurrentBranch(projectPath)
-	if err != nil {
-		// 不是仓库 / 没装 git —— 选不了分支而已，不该拦人。
-		logf("warn", "读不到分支信息（%v），改用当前目录内容打包", err)
-		return projectPath, noop, nil
-	}
-	if cur == branch {
-		return projectPath, noop, nil
-	}
+	plan := planBranchBuild(app, projectPath)
+	logBranchPlan(plan, logf)
+	return applyBranchPlan(projectPath, plan, logf)
+}
 
-	logf("info", "本地工作目录在分支 %s，本次按分支 %s 的已提交内容打包（你的工作目录不受影响）", cur, branch)
-	dir, cleanup, err := gitx.ExportBranch(projectPath, branch)
-	if err != nil {
-		return "", noop, err
+// logBranchPlan 把「为什么不用分支副本」说给用户听。
+//
+// 不用分支副本时也要说一句 —— 用户会好奇「我明明选了分支，怎么没导」，
+// 沉默会让人以为功能没生效。
+func logBranchPlan(plan branchPlan, logf func(level, format string, a ...any)) {
+	if plan.Warn != "" {
+		logf("warn", "  %s", plan.Warn)
 	}
-	// 临时目录删不掉（部署中途取消、maven 的 java 子进程还占着文件）时
-	// 说一声 —— 不然 %TEMP% 里会越积越多。
-	return dir, func() {
-		if err := cleanup(); err != nil {
-			logf("warn", "临时目录没删干净（%v）：%s", err, dir)
-		}
-	}, nil
+	if plan.Reason != "" {
+		logf("info", "  %s", plan.Reason)
+	}
 }
 
 // ─── Jar 定位 ────────────────────────────────────────────────────────────────

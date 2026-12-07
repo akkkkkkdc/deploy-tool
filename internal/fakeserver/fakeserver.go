@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/pkg/sftp"
@@ -29,6 +30,13 @@ import (
 
 // killRE 只匹配工具真正用到的那条命令。
 var killRE = regexp.MustCompile(`kill -0 (\d+)`)
+
+// livenessMarker 进程扫描脚本的输出标记。
+//
+// 真的服务器上这条命令要扫 /proc 和 ps；假服务器不会跑 shell，
+// 所以这里认出标记，直接把「活着的那个 pid」吐回去 ——
+// 这样「进程存活」那套逻辑在测试里也能真的跑通。
+const livenessMarker = "__DT_PID__"
 
 // Server 一台假的远端服务器。
 type Server struct {
@@ -168,11 +176,19 @@ func (s *Server) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 	}
 }
 
-// exec 只实现「进程在不在」用的那一条命令。
+// exec 只实现「进程在不在」用的那几条命令。
 func (s *Server) exec(cmd string) string {
 	s.mu.Lock()
 	s.execLog = append(s.execLog, cmd)
 	s.mu.Unlock()
+
+	// 进程扫描：假装扫到了那个活着的 pid。
+	if strings.Contains(cmd, livenessMarker) {
+		if s.alivePID > 0 {
+			return fmt.Sprintf("__DT_PID__ %d\n__DT_PORTS__ 9500\n", s.alivePID)
+		}
+		return "__DT_PID__ \n__DT_PORTS__ \n"
+	}
 
 	m := killRE.FindStringSubmatch(cmd)
 	if m == nil {

@@ -84,7 +84,7 @@ export default function RemoteLogDialog({ app, onClose, notify }: Props) {
       // 同类里**先排浅的**：logs/industry-error.log 要排在
       // logs/bak/industry-error.log.20241201 前面 ——
       // 归档文件是历史，出事时先看的是当前那个。
-      const sorted = [...list].sort((a, b) => {
+      const sorted = [...(list ?? [])].sort((a, b) => {
         const ka = KIND_ORDER[a.kind] ?? 9
         const kb = KIND_ORDER[b.kind] ?? 9
         if (ka !== kb) return ka - kb
