@@ -42,12 +42,40 @@ type HostKeyInfo struct {
 	KeyType     string `json:"keyType"`
 }
 
+// Auth 一台服务器的认证凭据。
+//
+// 两种方式可以同时给（比如密码 + 私钥），此时客户端会把两种都递给服务器，
+// 由服务器决定先用哪个 —— 有的服务器只认一种，有的两种都开着。
+type Auth struct {
+	// Password 密码认证用的密码。
+	Password string
+	// PrivateKey 私钥正文（PEM / OpenSSH 新格式）。
+	PrivateKey string
+	// Passphrase 私钥口令（私钥本身带口令时才需要）。
+	Passphrase string
+}
+
+// HasKey 配了私钥没有。
+func (a Auth) HasKey() bool {
+	return strings.TrimSpace(a.PrivateKey) != ""
+}
+
+// HasPassword 配了密码没有。
+func (a Auth) HasPassword() bool {
+	return strings.TrimSpace(a.Password) != ""
+}
+
+// Empty 什么凭据都没有。
+func (a Auth) Empty() bool {
+	return !a.HasKey() && !a.HasPassword()
+}
+
 // Dial 建立 SSH 连接。
 //
 // hostKeyCheck 用于 TOFU（首次使用即信任）主机密钥校验：
 // 返回非 nil 错误表示拒绝该主机密钥。若连接成功且此前没有记录，
 // 实际使用的指纹会通过返回值给出，调用方应将其持久化。
-func Dial(host string, port int, user, password string, timeout time.Duration,
+func Dial(host string, port int, user string, auth Auth, timeout time.Duration,
 	hostKeyCheck func(fingerprint string) error) (*Conn, HostKeyInfo, error) {
 
 	if port <= 0 {
@@ -57,21 +85,16 @@ func Dial(host string, port int, user, password string, timeout time.Duration,
 		hostKeyCheck = func(string) error { return nil }
 	}
 
+	methods, err := authMethods(auth)
+	if err != nil {
+		return nil, HostKeyInfo{}, err
+	}
+
 	var seen HostKeyInfo
 
 	cfg := &ssh.ClientConfig{
-		User: user,
-		Auth: []ssh.AuthMethod{
-			ssh.Password(password),
-			// 部分服务器只允许 keyboard-interactive 交互式密码认证
-			ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
-				answers := make([]string, len(questions))
-				for i := range questions {
-					answers[i] = password
-				}
-				return answers, nil
-			}),
-		},
+		User:            user,
+		Auth:            methods,
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 			fp := ssh.FingerprintSHA256(key)
 			seen = HostKeyInfo{Fingerprint: fp, KeyType: key.Type()}
@@ -96,6 +119,37 @@ func Dial(host string, port int, user, password string, timeout time.Duration,
 	conn.sftp = sftpClient
 	conn.startKeepAlive(keepAliveInterval)
 	return conn, seen, nil
+}
+
+// authMethods 把 Auth 变成 SSH 客户端能用的认证方式列表。
+func authMethods(a Auth) ([]ssh.AuthMethod, error) {
+	var out []ssh.AuthMethod
+
+	if a.HasKey() {
+		signer, err := ParsePrivateKey(a.PrivateKey, a.Passphrase)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ssh.PublicKeys(signer))
+	}
+
+	if a.HasPassword() {
+		password := a.Password
+		out = append(out, ssh.Password(password))
+		// 部分服务器只允许 keyboard-interactive 交互式密码认证
+		out = append(out, ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
+			answers := make([]string, len(questions))
+			for i := range questions {
+				answers[i] = password
+			}
+			return answers, nil
+		}))
+	}
+
+	if len(out) == 0 {
+		return nil, fmt.Errorf("没有可用的 SSH 认证方式：请在「编辑服务器」里填写密码或私钥")
+	}
+	return out, nil
 }
 
 // startKeepAlive 定期向服务器发 keepalive 请求，保住长时间空闲的连接。

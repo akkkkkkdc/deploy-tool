@@ -1,0 +1,200 @@
+// Package fakeserver 提供一台进程内的假 SSH 服务器。
+//
+// 用途：把「远端」这件事在本地跑起来 ——
+//   - 单元测试里验证远端日志 / 进程状态这些要真的走 SSH + SFTP 的路径；
+//   - 界面核对时起一台真的能连的假服务器，让「远端日志」弹窗显示真实内容。
+//
+// 它只做两件事：
+//   1. SFTP 子系统：把远端路径映射到本地目录（Windows 上写成 "/C:/Users/..."）。
+//   2. exec：只认 `kill -0 <pid>` 这条命令（工具用它判进程死活）。
+//
+// 绝不能拿去连真实的服务器 —— 它不做任何鉴权之外的安全检查，
+// 存在的意义就是给测试用。
+package fakeserver
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"sync"
+
+	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+)
+
+// killRE 只匹配工具真正用到的那条命令。
+var killRE = regexp.MustCompile(`kill -0 (\d+)`)
+
+// Server 一台假的远端服务器。
+type Server struct {
+	listener net.Listener
+	// alivePID 哪些 pid 算活着（其余的当作已经退出）。
+	alivePID int
+	// mu 保护 execLog。
+	mu      sync.Mutex
+	execLog []string
+}
+
+// Start 起一台假服务器，root 是它在本地文件系统上的根目录。
+//
+// alivePID 是「进程还活着」的 pid（0 = 没有任何 pid 算活着）。
+func Start(root string, alivePID int) (*Server, error) {
+	// 主机密钥现场生成 —— 不依赖任何固定密钥。
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("生成测试密钥失败: %w", err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		return nil, fmt.Errorf("生成 SSH 签名器失败: %w", err)
+	}
+
+	config := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
+			if c.User() == "deployer" && string(pass) == "s3cret" {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("用户名或密码不对")
+		},
+	}
+	config.AddHostKey(signer)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("监听失败: %w", err)
+	}
+
+	s := &Server{listener: ln, alivePID: alivePID}
+	go s.acceptLoop(config)
+	return s, nil
+}
+
+// Addr 返回监听地址（形如 127.0.0.1:34567）。
+func (s *Server) Addr() string {
+	return s.listener.Addr().String()
+}
+
+// Port 返回监听端口。
+func (s *Server) Port() int {
+	if a, ok := s.listener.Addr().(*net.TCPAddr); ok {
+		return a.Port
+	}
+	return 0
+}
+
+// Close 停掉服务器。
+func (s *Server) Close() error {
+	return s.listener.Close()
+}
+
+// Executed 返回跑过的 exec 命令。
+func (s *Server) Executed() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.execLog...)
+}
+
+func (s *Server) acceptLoop(config *ssh.ServerConfig) {
+	for {
+		c, err := s.listener.Accept()
+		if err != nil {
+			return
+		}
+		go s.handleConn(c, config)
+	}
+}
+
+func (s *Server) handleConn(nc net.Conn, config *ssh.ServerConfig) {
+	sconn, chans, reqs, err := ssh.NewServerConn(nc, config)
+	if err != nil {
+		return
+	}
+	defer sconn.Close()
+
+	// 全局请求（keepalive 之类）不用管。
+	go ssh.DiscardRequests(reqs)
+
+	for newCh := range chans {
+		if newCh.ChannelType() != "session" {
+			_ = newCh.Reject(ssh.UnknownChannelType, "只支持 session 通道")
+			continue
+		}
+		ch, requests, err := newCh.Accept()
+		if err != nil {
+			return
+		}
+		go s.handleSession(ch, requests)
+	}
+}
+
+func (s *Server) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
+	defer ch.Close()
+
+	for req := range reqs {
+		switch req.Type {
+		case "subsystem":
+			// payload: 4 字节长度 + 子系统名
+			if len(req.Payload) < 4 || string(req.Payload[4:]) != "sftp" {
+				_ = req.Reply(false, nil)
+				return
+			}
+			_ = req.Reply(true, nil)
+			srv, err := sftp.NewServer(ch)
+			if err != nil {
+				return
+			}
+			_ = srv.Serve()
+			_ = srv.Close()
+			return
+
+		case "exec":
+			cmd := ""
+			if len(req.Payload) > 4 {
+				cmd = string(req.Payload[4:])
+			}
+			_ = req.Reply(true, nil)
+			_, _ = ch.Write([]byte(s.exec(cmd)))
+			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+			return
+
+		default:
+			_ = req.Reply(false, nil)
+		}
+	}
+}
+
+// exec 只实现「进程在不在」用的那一条命令。
+func (s *Server) exec(cmd string) string {
+	s.mu.Lock()
+	s.execLog = append(s.execLog, cmd)
+	s.mu.Unlock()
+
+	m := killRE.FindStringSubmatch(cmd)
+	if m == nil {
+		return ""
+	}
+	pid, err := strconv.Atoi(m[1])
+	if err != nil {
+		return "dead\n"
+	}
+	if pid == s.alivePID {
+		return "alive\n"
+	}
+	return "dead\n"
+}
+
+// RemotePath 把本地路径写成这台假服务器能认的远端路径。
+//
+// Windows 上要写成 "/C:/Users/..." 的形式 —— SFTP 服务端认这种带盘符的路径，
+// 才能落到我们指定的目录里，而不是真的去动 C:\app。
+func RemotePath(local string) string {
+	if os.PathSeparator == '\\' {
+		return "/" + filepath.ToSlash(local)
+	}
+	return local
+}

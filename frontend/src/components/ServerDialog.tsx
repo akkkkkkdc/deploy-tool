@@ -1,6 +1,6 @@
 ﻿import { useEffect, useState } from 'react'
 import { API, errText } from '../api'
-import type { Group, Server } from '../types'
+import type { AuthType, Group, Server, ServerAuthInput } from '../types'
 import { IconCheck, IconPlug } from './Icon'
 import GroupSelect from './GroupSelect'
 import Modal from './Modal'
@@ -29,7 +29,37 @@ export default function ServerDialog({ server, groups, onClose, onSaved, onRefre
   const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [saving, setSaving] = useState(false)
 
+  // 认证方式：密码 / 私钥。老服务器（没存 authType）一律当密码。
+  const [authType, setAuthType] = useState<AuthType>(
+    server?.authType === 'key' ? 'key' : 'password',
+  )
+  const [privateKey, setPrivateKey] = useState('')
+  const [passphrase, setPassphrase] = useState('')
+
   const portNum = parseInt(port, 10)
+
+  /**
+   * 这次要用的凭据。
+   *
+   * 没填的那一项留空 —— 后端把空值理解成「保持原值不变」，
+   * 所以编辑时只要不动输入框，已存的密码 / 私钥不会被清掉。
+   */
+  const authPayload = (): ServerAuthInput => ({
+    password: authType === 'password' ? password : '',
+    privateKey: authType === 'key' ? privateKey : '',
+    passphrase: authType === 'key' ? passphrase : '',
+  })
+
+  /** 从文件里挑一个私钥。浏览器读不了本地路径，走后端。 */
+  const pickKey = async () => {
+    setErr('')
+    try {
+      const text = await API.pickPrivateKeyFile()
+      if (text) setPrivateKey(text)
+    } catch (e) {
+      setErr(errText(e))
+    }
+  }
 
   // 编辑已有服务器时把已保存的密码回填进输入框（默认掩码）。
   // 旧版 PyQt6 就是这么做的；v2 早先只回填了一个 hasPassword 布尔值，
@@ -60,9 +90,17 @@ export default function ServerDialog({ server, groups, onClose, onSaved, onRefre
       setErr('端口号必须是 1-65535 之间的数字')
       return
     }
+    if (authType === 'password' && !password && !server?.hasPassword) {
+      setErr('请填写服务器密码')
+      return
+    }
+    if (authType === 'key' && !privateKey.trim() && !server?.hasPrivateKey) {
+      setErr('请填写私钥，或点「选择文件」挑一个私钥文件')
+      return
+    }
     setTesting(true)
     try {
-      const r = await API.testConnection(ip.trim(), portNum, username.trim(), password)
+      const r = await API.testConnection(ip.trim(), portNum, username.trim(), authPayload())
       setTestMsg({ ok: r.ok, text: r.message })
     } catch (e) {
       setTestMsg({ ok: false, text: errText(e) })
@@ -78,7 +116,10 @@ export default function ServerDialog({ server, groups, onClose, onSaved, onRefre
     if (!username.trim()) return setErr('用户名不能为空')
     if (!Number.isFinite(portNum) || portNum < 1 || portNum > 65535)
       return setErr('端口号必须是 1-65535 之间的数字')
-    if (!editing && !password) return setErr('新增服务器必须填写密码')
+    if (authType === 'password' && !password && !editing)
+      return setErr('新增服务器必须填写密码')
+    if (authType === 'key' && !privateKey.trim() && !editing)
+      return setErr('新增服务器必须填写私钥')
 
     setSaving(true)
     try {
@@ -93,8 +134,11 @@ export default function ServerDialog({ server, groups, onClose, onSaved, onRefre
           remark: remark.trim(),
           group: group.trim(),
           hasPassword: server?.hasPassword ?? false,
+          authType,
+          hasPrivateKey: server?.hasPrivateKey ?? false,
         },
-        password,
+        authType === 'password' ? password : '',
+        authPayload(),
       )
       onSaved()
       onClose()
@@ -205,30 +249,100 @@ export default function ServerDialog({ server, groups, onClose, onSaved, onRefre
           </div>
 
           <div className="field">
-            <label htmlFor="server-password">密码</label>
-            <div className="input-with-btn">
-              <input
-                id="server-password"
-                className="input"
-                type={showPw ? 'text' : 'password'}
-                value={password}
-                placeholder={editing ? '服务器密码' : '服务器密码'}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-              <button
-                className="btn btn-sm"
-                title={showPw ? '隐藏密码' : '显示密码'}
-                onClick={() => setShowPw((v) => !v)}
-              >
-                {showPw ? '隐藏' : '显示'}
-              </button>
+            <label>认证方式</label>
+            {/* 用单选按钮而不是下拉：就两个选项，下拉多一次点击；
+                单选按钮还能被键盘 / 读屏直接读到。 */}
+            <div className="check-row">
+              <label className="check-row" htmlFor="server-auth-password">
+                <input
+                  id="server-auth-password"
+                  type="radio"
+                  name="server-auth-type"
+                  checked={authType === 'password'}
+                  onChange={() => setAuthType('password')}
+                />
+                <span>密码</span>
+              </label>
+              <label className="check-row" htmlFor="server-auth-key">
+                <input
+                  id="server-auth-key"
+                  type="radio"
+                  name="server-auth-type"
+                  checked={authType === 'key'}
+                  onChange={() => setAuthType('key')}
+                />
+                <span>SSH 私钥</span>
+              </label>
             </div>
-            {editing && (
-              <span className="hint">
-                已保存的密码已回填（掩码显示）。留空表示不修改。
-              </span>
-            )}
+            <span className="hint">
+              私钥方式支持 OpenSSH / PKCS#1 / PKCS#8 的 RSA、ECDSA、ED25519。
+            </span>
           </div>
+
+          {authType === 'password' ? (
+            <div className="field">
+              <label htmlFor="server-password">密码</label>
+              <div className="input-with-btn">
+                <input
+                  id="server-password"
+                  className="input"
+                  type={showPw ? 'text' : 'password'}
+                  value={password}
+                  placeholder={editing ? '服务器密码' : '服务器密码'}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+                <button
+                  className="btn btn-sm"
+                  title={showPw ? '隐藏密码' : '显示密码'}
+                  onClick={() => setShowPw((v) => !v)}
+                >
+                  {showPw ? '隐藏' : '显示'}
+                </button>
+              </div>
+              {editing && (
+                <span className="hint">
+                  已保存的密码已回填（掩码显示）。留空表示不修改。
+                </span>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="field span-2">
+                <label htmlFor="server-private-key">私钥</label>
+                <textarea
+                  id="server-private-key"
+                  className="input"
+                  style={{ height: 132, padding: '8px 9px', lineHeight: 1.5, resize: 'vertical' }}
+                  spellCheck={false}
+                  value={privateKey}
+                  placeholder={
+                    '-----BEGIN OPENSSH PRIVATE KEY-----\n（把私钥正文粘在这里，或点下面的「选择文件」）\n-----END OPENSSH PRIVATE KEY-----'
+                  }
+                  onChange={(e) => setPrivateKey(e.target.value)}
+                />
+                <div className="input-with-btn">
+                  <button className="btn btn-sm" onClick={pickKey} title="从本地选一个私钥文件">
+                    选择文件
+                  </button>
+                  {editing && server?.hasPrivateKey && (
+                    <span className="hint">已保存私钥（留空表示不修改）。</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="server-passphrase">私钥口令</label>
+                <input
+                  id="server-passphrase"
+                  className="input"
+                  type={showPw ? 'text' : 'password'}
+                  value={passphrase}
+                  placeholder="私钥没设口令就留空"
+                  onChange={(e) => setPassphrase(e.target.value)}
+                />
+              </div>
+            </>
+          )}
 
           <div className="field span-2">
             <label htmlFor="server-remark">备注</label>

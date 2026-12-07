@@ -45,13 +45,13 @@ textarea {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #39434f;
+  background: var(--scrollbar);
   border-radius: 6px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #4a5766;
+  background: var(--scrollbar-hover);
   background-clip: content-box;
   border: 2px solid transparent;
 }
@@ -386,6 +386,22 @@ textarea {
 .node:hover {
   background: var(--surface);
   color: var(--text);
+}
+
+/* 树节点是 <button>，Tab 过去时必须有看得见的焦点环。
+   深色底上浏览器默认那圈几乎看不见 —— 用 --accent 画一圈，
+   颜色来自 tokens.css，不写死。 */
+.node:focus-visible,
+.group-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* 展开/折叠的箭头自己也能被键盘聚焦，同样要有一圈焦点环 */
+.chev:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: var(--r-xs);
 }
 
 /* 选中态：整圈描边 + 一层染色。
@@ -894,6 +910,134 @@ mark.hit {
   flex: 0 0 auto;
 }
 
+/* ── 部署历史工具栏（排序） ─────────────────────────────── */
+
+.history-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.history-toolbar .spacer {
+  flex: 1 1 auto;
+}
+
+.history-toolbar .select {
+  width: auto;
+  min-width: 150px;
+  height: 28px;
+  font-size: var(--fs-sm);
+}
+
+.history-toolbar .small {
+  font-size: var(--fs-xs);
+}
+
+/* ── 远端日志浏览器 ───────────────────────────────────────────── */
+.remote-logs {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  gap: 12px;
+  height: 460px;
+  min-height: 0;
+}
+
+.remote-log-list {
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--bg-elev);
+  padding: 4px;
+}
+
+.remote-log-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.remote-log-item:hover {
+  background: var(--surface-3);
+}
+
+.remote-log-item.active {
+  background: var(--surface-3);
+  border-color: var(--accent);
+}
+
+.remote-log-item .name {
+  font-size: var(--fs-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-log-item .meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+}
+
+.remote-log-item .small {
+  font-size: var(--fs-xs);
+}
+
+.remote-log-view {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--bg-deep);
+}
+
+.remote-log-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+.remote-log-head .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-log-head .small {
+  white-space: nowrap;
+}
+
+.remote-log-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 10px 12px;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+  user-select: text;
+}
+
 .phase {
   display: flex;
   align-items: center;
@@ -984,11 +1128,11 @@ mark.hit {
 .step.err .step-node {
   background: var(--err-soft);
   border-color: var(--err);
-  color: #ff9b94;
+  color: var(--err-text);
 }
 
 .step.err .step-label {
-  color: #ff9b94;
+  color: var(--err-text);
   font-weight: 600;
 }
 
@@ -1053,7 +1197,7 @@ mark.hit {
   line-height: 1.65;
   user-select: text;
   /* 比页面底色再深一档，保留"终端"的味道，但不至于黑成一个洞 */
-  background: #0d1219;
+  background: var(--bg-deep);
 }
 
 .log-row {
@@ -1070,8 +1214,8 @@ mark.hit {
 
 .log-ts {
   flex: 0 0 auto;
-  /* 时间戳是辅助信息，但不能暗到读不出来（原来 #4b5563 ≈ 2.6:1） */
-  color: #7d8a9a;
+  /* 时间戳是辅助信息，但不能暗到读不出来（原来那版只有 ≈ 2.6:1） */
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   user-select: none;
 }
@@ -1082,25 +1226,25 @@ mark.hit {
 }
 
 .log-info .log-text {
-  color: #d2dae5;
+  color: var(--log-info);
 }
 .log-cmd .log-text {
-  color: #9aa6b5;
+  color: var(--log-cmd);
 }
 .log-ok .log-text {
-  color: #56d364;
+  color: var(--log-ok);
 }
 .log-warn .log-text {
-  color: #e3b341;
+  color: var(--log-warn);
 }
 .log-err .log-text {
-  color: #f85149;
+  color: var(--log-err);
 }
 
 .log-empty {
   padding: 40px 14px;
   text-align: center;
-  color: #7d8a9a;
+  color: var(--text-muted);
   font-family: var(--font);
   font-size: var(--fs-sm);
   line-height: 1.9;
@@ -1136,7 +1280,7 @@ mark.hit {
 
 .btn:hover:not(:disabled) {
   background: var(--surface-3);
-  border-color: #57647a;
+  border-color: var(--border-hover);
   color: var(--text);
 }
 
@@ -1157,14 +1301,14 @@ mark.hit {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--text-on-accent);
   font-weight: 600;
 }
 
 .btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
-  color: #fff;
+  color: var(--text-on-accent);
 }
 
 .btn-primary:active:not(:disabled) {
@@ -1174,13 +1318,13 @@ mark.hit {
 .btn-danger {
   background: transparent;
   border-color: rgba(240, 83, 74, 0.42);
-  color: #f0776f;
+  color: var(--err-text-strong);
 }
 
 .btn-danger:hover:not(:disabled) {
   background: var(--err-soft);
   border-color: var(--err);
-  color: #ff8b83;
+  color: var(--err-text-hover);
 }
 
 /* 次要按钮：保留描边保证可见，但底色更轻 */
@@ -1209,8 +1353,24 @@ mark.hit {
 }
 
 .btn-icon {
+  /* 图标按钮必须是正方形：宽度跟着同一档按钮的高度走。
+     .btn 是 30px、.btn-sm 是 26px、.btn-lg 是 34px，
+     下面两条把宽度对齐到各自的高度 —— 组合起来始终宽 == 高。
+     （全局 box-sizing: border-box，border 也算在这 1px 里。） */
   width: 30px;
   padding: 0;
+  /* 别让外层 flex 容器把它压扁：压扁了就不是正方形了 */
+  flex: 0 0 auto;
+}
+
+/* .btn.btn-sm.btn-icon → 26 × 26 */
+.btn-sm.btn-icon {
+  width: 26px;
+}
+
+/* .btn.btn-lg.btn-icon → 34 × 34 */
+.btn-lg.btn-icon {
+  width: 34px;
 }
 
 .btn-block {
@@ -1289,6 +1449,13 @@ mark.hit {
 
 .modal.wide {
   width: 680px;
+}
+
+/* 弹窗容器带 tabIndex={-1}：里面一个可聚焦元素都没有时，
+   焦点落在容器上。此时别画焦点框 —— 那是"落点"，不是用户按 Tab 按出来的。 */
+.modal:focus,
+.modal:focus-visible {
+  outline: none;
 }
 
 @keyframes pop {
@@ -1400,7 +1567,7 @@ mark.hit {
 
 .select {
   appearance: none;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa7b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");
+  background-image: var(--select-chevron);
   background-repeat: no-repeat;
   background-position: right 9px center;
   padding-right: 28px;
@@ -1458,25 +1625,25 @@ mark.hit {
 .notice-info {
   background: var(--accent-soft);
   border-color: var(--accent-line);
-  color: #a9c7ff;
+  color: var(--accent-text);
 }
 
 .notice-ok {
   background: var(--ok-soft);
   border-color: rgba(63, 185, 80, 0.4);
-  color: #7ee08b;
+  color: var(--ok-text);
 }
 
 .notice-err {
   background: var(--err-soft);
   border-color: rgba(240, 83, 74, 0.4);
-  color: #ff9b94;
+  color: var(--err-text);
 }
 
 .notice-warn {
   background: var(--warn-soft);
   border-color: rgba(214, 161, 42, 0.4);
-  color: #e8c46a;
+  color: var(--warn-text);
 }
 
 /* ── 表格 ─────────────────────────────────────────────── */
@@ -1552,19 +1719,19 @@ mark.hit {
 
 .badge-ok {
   background: var(--ok-soft);
-  color: #7ee08b;
+  color: var(--ok-text);
   border-color: rgba(63, 185, 80, 0.35);
 }
 
 .badge-err {
   background: var(--err-soft);
-  color: #ff9b94;
+  color: var(--err-text);
   border-color: rgba(240, 83, 74, 0.35);
 }
 
 .badge-warn {
   background: var(--warn-soft);
-  color: #e8c46a;
+  color: var(--warn-text);
   border-color: rgba(214, 161, 42, 0.35);
 }
 
@@ -1628,7 +1795,7 @@ mark.hit {
 }
 
 .md pre {
-  background: #0d1219;
+  background: var(--bg-deep);
   border: 1px solid var(--border);
   border-radius: var(--r);
   padding: 10px 12px;
@@ -1715,7 +1882,7 @@ mark.hit {
 
 .context-item.danger:hover {
   background: var(--err-soft);
-  color: #ff9b94;
+  color: var(--err-text);
 }
 
 .context-icon {
@@ -1726,7 +1893,7 @@ mark.hit {
 }
 
 .context-item.danger .context-icon {
-  color: #f0776f;
+  color: var(--err-text-strong);
 }
 
 .context-divider {
@@ -2081,7 +2248,7 @@ mark.hit {
 
 .toast-err {
   border-color: rgba(240, 83, 74, 0.5);
-  background: #24161a;
+  background: var(--err-surface);
 }
 
 .toast-err .toast-icon {
@@ -2174,7 +2341,7 @@ mark.hit {
 }
 
 .probe-toggle.on:hover:not(:disabled) {
-  color: #7ee08b;
+  color: var(--ok-text);
 }
 
 .probe-dot {

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 
+	"deploytool/internal/sshx"
 	"deploytool/internal/store"
 )
 
@@ -60,7 +61,7 @@ func (r PreflightResult) Failed() bool { return r.Errs > 0 }
 //
 // mode 决定查什么：只重启 / 回滚根本不碰本地工程，
 // 这时候还去挑「本地项目路径不存在」的毛病就是纯添乱。
-func Preflight(app store.App, s store.Settings, password string, mode Mode) PreflightResult {
+func Preflight(app store.App, s store.Settings, auth sshx.Auth, mode Mode) PreflightResult {
 	var res PreflightResult
 
 	// needsLocal 这次会用到本地工程（打包或定位 jar）。
@@ -95,9 +96,11 @@ func Preflight(app store.App, s store.Settings, password string, mode Mode) Pref
 			add(LevelErr, "服务器用户名为空", "（"+app.ServerName+"）",
 				"在「编辑服务器」里填写登录用户名")
 		}
-		if strings.TrimSpace(password) == "" {
-			add(LevelErr, "服务器没有可用密码", "（"+app.ServerName+"）",
-				"在「编辑服务器」里重新填写密码")
+		// 密码和私钥是两种认证方式，有任意一种就能连上 ——
+		// 两种都没有才是问题。
+		if auth.Empty() {
+			add(LevelErr, "服务器没有可用凭据（密码或私钥）", "（"+app.ServerName+"）",
+				"在「编辑服务器」里重新填写密码，或改用私钥认证")
 		}
 	}
 

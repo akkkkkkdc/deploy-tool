@@ -11,6 +11,7 @@ import (
 	"embed"
 	"fmt"
 	"os"
+	"strings"
 
 	"deploytool/internal/tray"
 
@@ -29,12 +30,26 @@ var assets embed.FS
 // 同名窗口（上一实例被 kill 后窗口可能还残留几十毫秒），导致提前显示打错窗口。
 var windowClassName = fmt.Sprintf("DeployToolWindow_%d", os.Getpid())
 
+// allowMultiInstance 允许同时跑多份（默认不允许）。
+//
+// 设 DEPLOYTOOL_MULTI=1 即可放开。只给界面核对用 —— 核对时程序跑在私有桌面上，
+// 用户自己那份可能正开着：新实例会因为抢不到单实例互斥量而直接退出，
+// 私有桌面上根本看不到窗口，核对就成了「什么都没发生」。
+func allowMultiInstance() bool {
+	v := strings.TrimSpace(os.Getenv("DEPLOYTOOL_MULTI"))
+	return v != "" && v != "0"
+}
+
 func main() {
 	benchLog("main() 进入")
 
 	// 单实例：双击手抖点出两下时，第二份不要再开一个窗口，
 	// 把已有的那个叫到前台然后自己退出。
-	if !ensureSingleInstance() {
+	//
+	// allowMultiInstance 是给界面核对用的逃生口：核对时程序跑在私有桌面上，
+	// 而用户自己那份可能正开着（互斥量被占住 → 新实例直接退出 → 窗口根本不出现，
+	// 还会顺手把用户正在用的窗口顶到前台）。只在显式设了环境变量时才放开。
+	if !allowMultiInstance() && !ensureSingleInstance() {
 		benchLog("已有实例在运行，退出")
 		return
 	}

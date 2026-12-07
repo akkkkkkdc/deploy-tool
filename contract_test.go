@@ -110,6 +110,10 @@ func TestFrontendContract(t *testing.T) {
 		{"HostKey", store.HostKey{}},
 		{"Group", store.Group{}},
 		{"JarVersion", deploy.JarVersion{}},
+		{"RemoteLogFile", deploy.RemoteLogFile{}},
+		{"RemoteLogContent", deploy.RemoteLogContent{}},
+		{"RemoteProcessStatus", deploy.RemoteProcessStatus{}},
+		{"ImportSummary", ImportSummary{}},
 	}
 
 	for _, c := range cases {

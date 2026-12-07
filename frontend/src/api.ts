@@ -4,8 +4,13 @@ import type {
   Group,
   HistoryPage,
   HostKey,
+  ImportSummary,
   JarVersion,
+  RemoteLogContent,
+  RemoteLogFile,
+  RemoteProcessStatus,
   Server,
+  ServerAuthInput,
   Settings,
 } from './types'
 
@@ -40,8 +45,8 @@ export const API = {
   isReady: () => window.go?.main?.App?.IsReady?.() ?? Promise.resolve(false),
 
   listServers: () => backend().ListServers() as Promise<Server[]>,
-  saveServer: (s: Server, password: string) =>
-    backend().SaveServer(s, password) as Promise<number>,
+  saveServer: (s: Server, password: string, auth: ServerAuthInput) =>
+    backend().SaveServer(s, password, auth) as Promise<number>,
   deleteServer: (id: number) => backend().DeleteServer(id) as Promise<void>,
   /** 解密取回服务器密码，仅用于编辑弹窗回显。 */
   getServerPassword: (id: number) => backend().GetServerPassword(id) as Promise<string>,
@@ -67,9 +72,14 @@ export const API = {
   getSettings: () => backend().GetSettings() as Promise<Settings>,
   saveSettings: (s: Settings) => backend().SaveSettings(s) as Promise<void>,
 
-  /** 部署历史分页（新的在前）。pageSize 传 0 用后端默认的每页 10 条。 */
-  listHistoryPage: (page = 1, pageSize = 0) =>
-    backend().ListHistoryPage(page, pageSize) as Promise<HistoryPage>,
+  /**
+   * 部署历史分页。
+   * pageSize 传 0 用后端默认的每页 10 条；
+   * order 传排序方式（time_desc / time_asc / duration_desc / duration_asc /
+   * status / app_name / server_ip），空值按时间倒序。
+   */
+  listHistoryPage: (page = 1, pageSize = 0, order = '') =>
+    backend().ListHistoryPage(page, pageSize, order) as Promise<HistoryPage>,
   helpText: () => backend().HelpText() as Promise<string>,
   /** 启动脚本模板（已知项已替好，剩下的占位符留给用户填）。 */
   scriptTemplate: (appId: number) => backend().ScriptTemplate(appId) as Promise<string>,
@@ -78,12 +88,28 @@ export const API = {
   forgetHostKey: (host: string, port: number) =>
     backend().ForgetHostKey(host, port) as Promise<void>,
 
-  testConnection: (host: string, port: number, user: string, password: string) =>
-    backend().TestConnection(host, port, user, password) as Promise<{
+  testConnection: (host: string, port: number, user: string, auth: ServerAuthInput) =>
+    backend().TestConnection(host, port, user, auth) as Promise<{
       ok: boolean
       message: string
       fingerprint: string
     }>,
+
+  /**
+   * 弹系统文件对话框选一个私钥文件，返回它的内容。
+   *
+   * 浏览器读不了任意本地路径，所以这一步必须走后端。
+   */
+  pickPrivateKeyFile: () => backend().PickPrivateKeyFile() as Promise<string>,
+
+  /**
+   * 把当前配置导出成 JSON（系统「另存为」），返回落盘路径。
+   *
+   * 导出文件不含密码和私钥 —— 那些用 DPAPI 加密，跨机器解不开。
+   */
+  exportConfig: () => backend().ExportConfig() as Promise<string>,
+  /** 从 JSON 文件导入配置（系统「打开文件」）。 */
+  importConfig: () => backend().ImportConfig() as Promise<ImportSummary>,
 
   startDeploy: (appId: number, mode: DeployMode = 'full', rollbackVersion = '') =>
     backend().StartDeploy(appId, mode, rollbackVersion) as Promise<void>,
@@ -91,6 +117,19 @@ export const API = {
   /** 远端历史里的 jar 版本（新的在前）—— 回滚选版本用。 */
   listJarVersions: (appId: number) =>
     backend().ListJarVersions(appId) as Promise<JarVersion[]>,
+
+  /** 远端部署目录下的日志文件列表（error/success 会标出来）。 */
+  listRemoteLogs: (appId: number) =>
+    backend().ListRemoteLogs(appId) as Promise<RemoteLogFile[]>,
+  /** 读远端日志的尾部内容。maxBytes 传 0 用后端默认。 */
+  readRemoteLog: (appId: number, relPath: string, maxBytes = 0) =>
+    backend().ReadRemoteLog(appId, relPath, maxBytes) as Promise<RemoteLogContent>,
+  /** 下载远端日志到本地（系统「另存为」对话框），返回落盘路径。 */
+  downloadRemoteLog: (appId: number, relPath: string) =>
+    backend().DownloadRemoteLog(appId, relPath) as Promise<string>,
+  /** 远端应用进程状态（pid 文件 + 进程在不在）。 */
+  remoteStatus: (appId: number) =>
+    backend().RemoteStatus(appId) as Promise<RemoteProcessStatus>,
 
   chooseDirectory: (title: string, current: string) =>
     backend().ChooseDirectory(title, current) as Promise<string>,

@@ -7,9 +7,11 @@ import Modal from './Modal'
 interface Props {
   onClose: () => void
   onSaved: () => void
+  /** 导入配置后要刷新侧边栏（服务器 / 应用可能变了）。 */
+  onImported?: () => void
 }
 
-export default function SettingsDialog({ onClose, onSaved }: Props) {
+export default function SettingsDialog({ onClose, onSaved, onImported }: Props) {
   const [s, setS] = useState<Settings>({
     jdkHome: '',
     mavenHome: '',
@@ -24,6 +26,8 @@ export default function SettingsDialog({ onClose, onSaved }: Props) {
   const [keys, setKeys] = useState<HostKey[]>([])
   const [err, setErr] = useState('')
   const [saving, setSaving] = useState(false)
+  const [ioMsg, setIoMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [ioBusy, setIoBusy] = useState(false)
 
   useEffect(() => {
     API.getSettings()
@@ -56,6 +60,50 @@ export default function SettingsDialog({ onClose, onSaved }: Props) {
       setKeys((prev) => prev.filter((x) => !(x.host === k.host && x.port === k.port)))
     } catch (e) {
       setErr(errText(e))
+    }
+  }
+
+  /** 导出配置到 JSON 文件。 */
+  const doExport = async () => {
+    setErr('')
+    setIoMsg(null)
+    setIoBusy(true)
+    try {
+      const path = await API.exportConfig()
+      if (path) {
+        setIoMsg({ ok: true, text: `配置已导出到：${path}` })
+      }
+    } catch (e) {
+      setIoMsg({ ok: false, text: errText(e) })
+    } finally {
+      setIoBusy(false)
+    }
+  }
+
+  /** 从 JSON 文件导入配置。 */
+  const doImport = async () => {
+    setErr('')
+    setIoMsg(null)
+    setIoBusy(true)
+    try {
+      const r = await API.importConfig()
+      const parts = [
+        `新增服务器 ${r.serversAdded} 台、更新 ${r.serversUpdated} 台`,
+        `新增应用 ${r.appsAdded} 个、更新 ${r.appsUpdated} 个`,
+      ]
+      if (r.groupsAdded > 0) parts.push(`新增分组 ${r.groupsAdded} 个`)
+      if (r.settingsImported) parts.push('全局设置已导入')
+      let text = `导入完成：${parts.join('；')}`
+      if (r.missingCredentials.length > 0) {
+        text += `。以下服务器还没有密码或私钥，需要逐个补上：${r.missingCredentials.join('、')}`
+      }
+      for (const w of r.warnings) text += `\n${w}`
+      setIoMsg({ ok: true, text })
+      onImported?.()
+    } catch (e) {
+      setIoMsg({ ok: false, text: errText(e) })
+    } finally {
+      setIoBusy(false)
     }
   }
 
@@ -212,6 +260,31 @@ export default function SettingsDialog({ onClose, onSaved }: Props) {
             </label>
             <span className="hint">多模块项目明显提速。个别插件不是线程安全的，出问题就关掉。</span>
           </div>
+        </div>
+
+        <div className="kv-block" style={{ marginTop: 4 }}>
+          <div className="section-title">配置导入 / 导出</div>
+          <div className="hint" style={{ marginBottom: 8 }}>
+            把服务器和应用的定义搬到另一台机器。导出文件里没有密码和私钥 ——
+            它们用 Windows DPAPI 加密，跟当前登录账户绑定，跨机器解不开。
+            导入后按提示逐台补上凭据即可。
+          </div>
+          <div className="input-row">
+            <button className="btn" onClick={doExport} disabled={ioBusy}>
+              {ioBusy ? '处理中…' : '导出配置'}
+            </button>
+            <button className="btn" onClick={doImport} disabled={ioBusy}>
+              {ioBusy ? '处理中…' : '导入配置'}
+            </button>
+          </div>
+          {ioMsg && (
+            <div
+              className={'notice ' + (ioMsg.ok ? 'notice-ok' : 'notice-err')}
+              style={{ marginTop: 8 }}
+            >
+              <span>{ioMsg.text}</span>
+            </div>
+          )}
         </div>
 
         <div className="kv-block" style={{ marginTop: 4 }}>

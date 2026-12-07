@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { filterLogs } from '../lib/logFilter'
-import type { DeployMode, LogLevel, LogLine } from '../types'
-import { IconCheck, IconCopy, IconDownload, IconSearch, IconStop, IconTrash, IconX } from './Icon'
+import type { DeployFailure, DeployMode, LogLevel, LogLine } from '../types'
+import { IconCheck, IconCopy, IconDownload, IconRefresh, IconSearch, IconStop, IconTrash, IconX } from './Icon'
 
 /** 部署步骤条。 */
 const STEPS = [
@@ -111,6 +111,12 @@ interface Props {
   focusSearchSignal: number
   /** 导出日志：父组件负责弹「另存为」对话框并写文件。 */
   onExportLogs: (text: string) => void
+  /** 上一次部署的失败信息（没有失败时为 null）。 */
+  failure: DeployFailure | null
+  /** 失败后重试（按上次的应用与模式再来一遍）。 */
+  onRetry: () => void
+  /** 复制失败原因 + 最近几行日志。 */
+  onCopyError: () => void
 }
 
 const RENDER_LIMIT = 900
@@ -133,11 +139,26 @@ export default function Console(p: Props) {
   const { logs, pct, phase, phaseState, running } = p
   const boxRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
+  /** 当前渲染出来的窗口起点（上翻冻结时用）。 */
+  const shownStartRef = useRef(0)
   const searchRef = useRef<HTMLInputElement>(null)
 
   // 日志搜索与级别过滤。
   const [query, setQuery] = useState('')
   const [level, setLevel] = useState<LogLevel | 'all'>('all')
+
+  /**
+   * 渲染窗口的状态。
+   *
+   * - followTail：窗口是不是还跟着日志尾部走（= 用户停在底部）。
+   * - winStart：用户往上翻了以后，窗口起点冻结在 filtered 的第几行。
+   *
+   * 为什么要记：日志是不断往后追加的，"永远取最后 900 行"意味着每来一条
+   * 新日志，整个窗口就整体往后挪一行 —— 用户正在往上翻阅时，内容在眼皮
+   * 底下往上跑，刚读到的那行直接滑走了。
+   */
+  const [followTail, setFollowTail] = useState(true)
+  const [winStart, setWinStart] = useState(0)
 
   // 步骤条只显示这次流程真实会走的步；探活关掉时再去掉最后一步。
   const allowed = MODE_STEPS[p.mode] ?? MODE_STEPS.full
@@ -154,13 +175,45 @@ export default function Console(p: Props) {
    */
   const filtered = useMemo(() => filterLogs(logs, query, level), [logs, query, level])
 
+  /**
+   * 渲染窗口：[start, start + RENDER_LIMIT)。
+   *
+   * - 跟着尾部走（followTail）→ 起点 = 总行数 - 900，永远显示最新的一段；
+   * - 用户往上翻了 → 起点冻结在 winStart，新日志进来不改变可见区。
+   *
+   * 起点必须夹紧：filtered 变短（清空日志、过滤条件变了）时不能越界。
+   */
+  const total = filtered.length
+  const tailStart = Math.max(0, total - RENDER_LIMIT)
+  const start = followTail ? tailStart : Math.min(winStart, tailStart)
+  const visible = filtered.slice(start, start + RENDER_LIMIT)
+
+  /**
+   * 过滤条件（搜索词 / 级别）一变 → 窗口重置。
+   *
+   * filtered 已经是另一份数据，旧的起点下标对它没有意义，
+   * 直接作废、重新跟着尾部走。
+   */
+  useEffect(() => {
+    setWinStart(0)
+    setFollowTail(true)
+    stickRef.current = true
+  }, [query, level])
+
   // 只有当用户已经在底部时才自动跟随，避免打断向上翻阅
+  // （stickRef 是用户真实滚动位置的判定，冻结时不会把用户拽走）。
+  // query / level 也进依赖：换了过滤条件之后窗口会重置，这时要重新贴到底部。
   useEffect(() => {
     const el = boxRef.current
     if (el && stickRef.current) {
       el.scrollTop = el.scrollHeight
     }
-  }, [filtered.length])
+  }, [filtered.length, followTail, query, level])
+
+  // 记住当前真正显示出来的窗口起点：用户上翻时用它把窗口冻在原处。
+  useEffect(() => {
+    shownStartRef.current = start
+  }, [start])
 
   // Ctrl+F 来了就把焦点放到搜索框（父组件用自增的信号通知）。
   useEffect(() => {
@@ -172,7 +225,11 @@ export default function Console(p: Props) {
   const onScroll = () => {
     const el = boxRef.current
     if (!el) return
-    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24
+    stickRef.current = atBottom
+    // 到底部 → 窗口跟着尾部走；往上翻 → 冻在当前可见区，新日志进来不再顶走内容。
+    setFollowTail(atBottom)
+    if (!atBottom) setWinStart(shownStartRef.current)
   }
 
   /** 复制当前显示出来的那些行（没过滤时就是全部）。 */
@@ -191,7 +248,6 @@ export default function Console(p: Props) {
     p.onExportLogs(head + body)
   }
 
-  const visible = filtered.length > RENDER_LIMIT ? filtered.slice(-RENDER_LIMIT) : filtered
   const filtering = query.trim() !== '' || level !== 'all'
 
   const stepKey = phaseStep(phase, p.mode)
@@ -258,6 +314,26 @@ export default function Console(p: Props) {
           </span>
         )}
         <span className="spacer" />
+        {p.failure && !running && (
+          <>
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={p.onRetry}
+              title={`重新部署 ${p.failure.appName}`}
+            >
+              <IconRefresh size={13} />
+              重试
+            </button>
+            <button
+              className="btn btn-sm btn-ghost"
+              onClick={p.onCopyError}
+              title="复制失败原因与最近几行日志"
+            >
+              <IconCopy size={13} />
+              复制错误
+            </button>
+          </>
+        )}
         <button
           className={'btn btn-sm probe-toggle' + (p.probeEnabled ? ' on' : '')}
           onClick={p.onToggleProbe}
@@ -360,7 +436,7 @@ export default function Console(p: Props) {
         />
       </div>
 
-      <div className="log" ref={boxRef} onScroll={onScroll}>
+      <div className="log" ref={boxRef} onScroll={onScroll} role="log" aria-label="部署日志">
         {visible.length === 0 ? (
           logs.length === 0 ? (
             <div className="log-empty">

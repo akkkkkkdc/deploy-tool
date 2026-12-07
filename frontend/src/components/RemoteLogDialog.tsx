@@ -1,0 +1,237 @@
+import { useCallback, useEffect, useState } from 'react'
+import { API, errText } from '../api'
+import type { AppItem, RemoteLogContent, RemoteLogFile, RemoteProcessStatus } from '../types'
+import { IconCopy, IconDownload, IconRefresh } from './Icon'
+import Modal from './Modal'
+import type { ToastKind } from './Toast'
+
+interface Props {
+  app: AppItem
+  onClose: () => void
+  notify: (text: string, kind: ToastKind) => void
+}
+
+/** 错误日志排在最前 —— 出事的时候先看它。 */
+const KIND_ORDER: Record<RemoteLogFile['kind'], number> = {
+  error: 0,
+  success: 1,
+  debug: 2,
+  log: 3,
+}
+
+const KIND_LABEL: Record<RemoteLogFile['kind'], { text: string; cls: string }> = {
+  error: { text: '错误', cls: 'badge-err' },
+  success: { text: '成功', cls: 'badge-ok' },
+  debug: { text: '调试', cls: 'badge-muted' },
+  log: { text: '日志', cls: 'badge-muted' },
+}
+
+function fmtBytes(n: number): string {
+  if (!n || n < 1024) return `${n || 0} B`
+  const units = ['KB', 'MB', 'GB']
+  let v = n / 1024
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${v.toFixed(1)} ${units[i]}`
+}
+
+function fmtTime(unix: number): string {
+  if (!unix) return '时间未知'
+  return new Date(unix * 1000).toLocaleString('zh-CN')
+}
+
+/**
+ * 远端日志浏览器。
+ *
+ * 用户那边的结构是 <部署目录>/logs/industry-error.log、industry-success.log，
+ * 下面还有一层 bak/。这里列出全部日志文件，点一下直接看尾部内容，
+ * 也能整个下载到本地。
+ */
+export default function RemoteLogDialog({ app, onClose, notify }: Props) {
+  const [files, setFiles] = useState<RemoteLogFile[]>([])
+  const [selected, setSelected] = useState('')
+  const [content, setContent] = useState<RemoteLogContent | null>(null)
+  const [status, setStatus] = useState<RemoteProcessStatus | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [reading, setReading] = useState(false)
+  const [error, setError] = useState('')
+
+  /** 列出文件 + 查进程状态。 */
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const [list, st] = await Promise.all([
+        API.listRemoteLogs(app.id),
+        API.remoteStatus(app.id).catch(() => null),
+      ])
+      // 错误日志排最前，其次按修改时间倒序（后端已经排过时间了）。
+      //
+      // 同类里**先排浅的**：logs/industry-error.log 要排在
+      // logs/bak/industry-error.log.20241201 前面 ——
+      // 归档文件是历史，出事时先看的是当前那个。
+      const sorted = [...list].sort((a, b) => {
+        const ka = KIND_ORDER[a.kind] ?? 9
+        const kb = KIND_ORDER[b.kind] ?? 9
+        if (ka !== kb) return ka - kb
+        const da = a.path.split('/').length
+        const db = b.path.split('/').length
+        if (da !== db) return da - db
+        return b.modUnix - a.modUnix
+      })
+      setFiles(sorted)
+      setStatus(st)
+      setSelected((cur) => {
+        if (cur && sorted.some((f) => f.path === cur)) return cur
+        return sorted[0]?.path ?? ''
+      })
+    } catch (e) {
+      setError(errText(e))
+    } finally {
+      setLoading(false)
+    }
+  }, [app.id])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  // 选中文件 → 读内容
+  useEffect(() => {
+    if (!selected) {
+      setContent(null)
+      return
+    }
+    let cancelled = false
+    setReading(true)
+    API.readRemoteLog(app.id, selected)
+      .then((c) => {
+        if (!cancelled) setContent(c)
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setContent(null)
+          setError(errText(e))
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setReading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [app.id, selected])
+
+  const download = async () => {
+    if (!selected) return
+    try {
+      const p = await API.downloadRemoteLog(app.id, selected)
+      if (p) notify(`已下载：${p}`, 'ok')
+    } catch (e) {
+      notify(`下载失败：${errText(e)}`, 'err')
+    }
+  }
+
+  const copy = () => {
+    if (!content) return
+    navigator.clipboard?.writeText(content.content)
+    notify('日志内容已复制到剪贴板', 'ok')
+  }
+
+  return (
+    <Modal
+      title="远端日志"
+      sub={`${app.name} · ${app.ip}`}
+      onClose={onClose}
+      wide
+      footer={
+        <>
+          <span className="muted">
+            {status
+              ? status.pid > 0
+                ? `进程 ${status.pid} · ${status.alive ? '运行中' : '未运行'}`
+                : status.note
+              : ''}
+          </span>
+          <span className="spacer" />
+          <button className="btn btn-ghost btn-sm" onClick={() => void load()}>
+            <IconRefresh size={13} />
+            刷新
+          </button>
+          <button className="btn btn-ghost btn-sm" onClick={copy} disabled={!content}>
+            <IconCopy size={13} />
+            复制
+          </button>
+          <button className="btn btn-sm" onClick={() => void download()} disabled={!selected}>
+            <IconDownload size={13} />
+            下载
+          </button>
+        </>
+      }
+    >
+      {error && (
+        <div className="notice notice-error" style={{ marginBottom: 10 }}>
+          <span>{error}</span>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="log-empty" style={{ padding: '32px 0' }}>
+          正在连接远端…
+        </div>
+      ) : files.length === 0 ? (
+        <div className="log-empty" style={{ padding: '32px 0' }}>
+          远端部署目录下没有找到日志文件
+          <br />
+          扫的是部署目录本身，以及它下面的 logs/ 与 log/
+        </div>
+      ) : (
+        <div className="remote-logs">
+          <div className="remote-log-list">
+            {files.map((f) => {
+              const k = KIND_LABEL[f.kind] ?? KIND_LABEL.log
+              return (
+                <button
+                  key={f.path}
+                  className={'remote-log-item' + (selected === f.path ? ' active' : '')}
+                  onClick={() => setSelected(f.path)}
+                  title={f.path}
+                >
+                  <span className="name mono">{f.name}</span>
+                  <span className="meta">
+                    <span className={'badge ' + k.cls}>{k.text}</span>
+                    <span className="muted">{fmtBytes(f.size)}</span>
+                  </span>
+                  <span className="muted small">{fmtTime(f.modUnix)}</span>
+                </button>
+              )
+            })}
+          </div>
+
+          <div className="remote-log-view">
+            {reading ? (
+              <div className="log-empty">正在读取…</div>
+            ) : content ? (
+              <>
+                <div className="remote-log-head">
+                  <span className="mono">{content.path}</span>
+                  <span className="muted small">
+                    {content.lines} 行 · {fmtBytes(content.totalSize)}
+                    {content.truncated ? ' · 只显示尾部' : ''}
+                    {content.encoding === 'gbk' ? ' · GBK 编码' : ''}
+                  </span>
+                </div>
+                <pre className="remote-log-body">{content.content || '（文件是空的）'}</pre>
+              </>
+            ) : (
+              <div className="log-empty">选一个日志文件看看</div>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
+  )
+}

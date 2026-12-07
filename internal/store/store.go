@@ -23,6 +23,14 @@ import (
 
 // ─── 数据模型 ────────────────────────────────────────────────────────────────
 
+// 服务器的认证方式。
+const (
+	// AuthTypePassword 密码认证（老行为，默认值）。
+	AuthTypePassword = "password"
+	// AuthTypeKey 私钥认证。
+	AuthTypeKey = "key"
+)
+
 // Server 一台服务器。密码不会出现在返回给前端的结构里，只给出一个布尔标记。
 type Server struct {
 	ID          int    `json:"id"`
@@ -34,6 +42,33 @@ type Server struct {
 	Remark      string `json:"remark"`
 	Group       string `json:"group"`
 	HasPassword bool   `json:"hasPassword"`
+	// AuthType 认证方式：password / key。
+	AuthType string `json:"authType"`
+	// HasPrivateKey 是否已经存了私钥（只给标记，不给私钥正文）。
+	HasPrivateKey bool `json:"hasPrivateKey"`
+}
+
+// ServerAuth 一台服务器的认证凭据。
+//
+// **仅后端内部使用** —— 私钥正文与口令绝不能出现在任何返回给前端的结构里。
+// json 标签只是为了前端能把它当入参传进来。
+type ServerAuth struct {
+	// Password 密码明文。
+	Password string `json:"password"`
+	// PrivateKey 私钥正文（PEM / OpenSSH 格式）。
+	PrivateKey string `json:"privateKey"`
+	// Passphrase 私钥口令。
+	Passphrase string `json:"passphrase"`
+}
+
+// HasKey 配了私钥没有。
+func (a ServerAuth) HasKey() bool {
+	return strings.TrimSpace(a.PrivateKey) != ""
+}
+
+// Empty 什么凭据都没有。
+func (a ServerAuth) Empty() bool {
+	return !a.HasKey() && strings.TrimSpace(a.Password) == ""
 }
 
 // App 一个可部署的应用。
@@ -299,6 +334,9 @@ func (s *Store) migrate() error {
 		{"servers", "port", "INTEGER DEFAULT 22"},
 		{"servers", "remark", "TEXT DEFAULT ''"},
 		{"servers", "group_name", "TEXT DEFAULT ''"},
+		{"servers", "auth_type", "TEXT DEFAULT 'password'"},
+		{"servers", "private_key_encrypted", "TEXT DEFAULT ''"},
+		{"servers", "key_passphrase_encrypted", "TEXT DEFAULT ''"},
 		{"apps", "sh_path", "TEXT DEFAULT ''"},
 		{"apps", "script_args", "TEXT DEFAULT 'restart'"},
 		{"apps", "maven_module", "TEXT DEFAULT ''"},
@@ -463,10 +501,12 @@ func (s *Store) backupBeforePasswordUpgrade() error {
 
 // ─── 服务器 CRUD ─────────────────────────────────────────────────────────────
 
-// ListServers 返回全部服务器（不含密码明文）。
+// ListServers 返回全部服务器（不含密码明文，也不含私钥正文）。
 func (s *Store) ListServers() ([]Server, error) {
 	rows, err := s.db.Query(`SELECT id, name, ip, port, username, server_path, remark,
-		COALESCE(group_name,''), CASE WHEN password_encrypted IS NULL OR password_encrypted='' THEN 0 ELSE 1 END
+		COALESCE(group_name,''), CASE WHEN password_encrypted IS NULL OR password_encrypted='' THEN 0 ELSE 1 END,
+		COALESCE(auth_type,'password'),
+		CASE WHEN private_key_encrypted IS NULL OR private_key_encrypted='' THEN 0 ELSE 1 END
 		FROM servers ORDER BY COALESCE(group_name,''), id`)
 	if err != nil {
 		return nil, err
@@ -476,60 +516,124 @@ func (s *Store) ListServers() ([]Server, error) {
 	for rows.Next() {
 		var v Server
 		if err := rows.Scan(&v.ID, &v.Name, &v.IP, &v.Port, &v.Username,
-			&v.ServerPath, &v.Remark, &v.Group, &v.HasPassword); err != nil {
+			&v.ServerPath, &v.Remark, &v.Group, &v.HasPassword, &v.AuthType, &v.HasPrivateKey); err != nil {
 			return nil, err
+		}
+		if v.AuthType == "" {
+			v.AuthType = AuthTypePassword
 		}
 		out = append(out, v)
 	}
 	return out, rows.Err()
 }
 
-// GetServer 返回服务器及其密码明文（仅后端内部使用）。
-func (s *Store) GetServer(id int) (Server, string, error) {
+// GetServer 返回服务器及其认证凭据（仅后端内部使用）。
+func (s *Store) GetServer(id int) (Server, ServerAuth, error) {
 	var v Server
-	var blob string
+	var pwBlob, keyBlob, passBlob string
 	err := s.db.QueryRow(`SELECT id, name, ip, port, username, server_path, remark,
-		COALESCE(group_name,''), password_encrypted FROM servers WHERE id=?`, id).
-		Scan(&v.ID, &v.Name, &v.IP, &v.Port, &v.Username, &v.ServerPath, &v.Remark, &v.Group, &blob)
+		COALESCE(group_name,''), password_encrypted,
+		COALESCE(private_key_encrypted,''), COALESCE(key_passphrase_encrypted,''),
+		COALESCE(auth_type,'password')
+		FROM servers WHERE id=?`, id).
+		Scan(&v.ID, &v.Name, &v.IP, &v.Port, &v.Username, &v.ServerPath, &v.Remark, &v.Group,
+			&pwBlob, &keyBlob, &passBlob, &v.AuthType)
 	if err != nil {
-		return v, "", err
+		return v, ServerAuth{}, err
 	}
-	plain := ""
-	if blob != "" {
-		if p, _, e := secrets.DecryptAny(blob); e == nil {
-			plain = p
+	if v.AuthType == "" {
+		v.AuthType = AuthTypePassword
+	}
+	auth := ServerAuth{}
+	if pwBlob != "" {
+		if p, _, e := secrets.DecryptAny(pwBlob); e == nil {
+			auth.Password = p
 		}
 	}
-	return v, plain, nil
+	if keyBlob != "" {
+		if p, _, e := secrets.DecryptAny(keyBlob); e == nil {
+			auth.PrivateKey = p
+		}
+	}
+	if passBlob != "" {
+		if p, _, e := secrets.DecryptAny(passBlob); e == nil {
+			auth.Passphrase = p
+		}
+	}
+	return v, auth, nil
 }
 
-// SaveServer 新增或更新服务器。password 为空且 id>0 表示保持原密码不变。
+// SaveServer 新增或更新服务器。
+//
+// auth 里的密码 / 私钥 / 口令都留空表示保持原值不变。
 //
 // 注意：servers.server_path 已经下沉到应用（apps.server_path），
 // 这里刻意不再改写它 —— 旧值保留下来，作为「新建应用时预填远端部署目录」的默认值。
-func (s *Store) SaveServer(v Server, password string) (int, error) {
+func (s *Store) SaveServer(v Server, auth ServerAuth) (int, error) {
 	group := strings.TrimSpace(v.Group)
 	port := v.Port
 	if port <= 0 {
 		port = 22
 	}
+	authType := strings.TrimSpace(v.AuthType)
+	if authType == "" {
+		authType = AuthTypePassword
+	}
+	if authType != AuthTypePassword && authType != AuthTypeKey {
+		return 0, fmt.Errorf("未知的认证方式：%s", authType)
+	}
 	// 分组名也要登记进分组表，否则分组列表里看不到它
 	s.ensureGroup(group)
 
-	if v.ID > 0 {
-		blob := ""
-		if password != "" {
-			enc, err := secrets.Protect(password)
-			if err != nil {
-				return 0, fmt.Errorf("密码加密失败: %w", err)
-			}
-			blob = enc
+	// 私钥与口令用 DPAPI 加密，和密码一样只对本机当前账户可解。
+	// 空值 = 不修改。
+	var keyBlob, passBlob string
+	if strings.TrimSpace(auth.PrivateKey) != "" {
+		enc, err := secrets.Protect(auth.PrivateKey)
+		if err != nil {
+			return 0, fmt.Errorf("私钥加密失败: %w", err)
 		}
-		q := `UPDATE servers SET name=?, ip=?, port=?, username=?, remark=?, group_name=?`
-		args := []any{v.Name, v.IP, port, v.Username, v.Remark, group}
-		if blob != "" {
+		keyBlob = enc
+	}
+	if strings.TrimSpace(auth.Passphrase) != "" {
+		enc, err := secrets.Protect(auth.Passphrase)
+		if err != nil {
+			return 0, fmt.Errorf("私钥口令加密失败: %w", err)
+		}
+		passBlob = enc
+	}
+	var pwBlob string
+	if auth.Password != "" {
+		enc, err := secrets.Protect(auth.Password)
+		if err != nil {
+			return 0, fmt.Errorf("密码加密失败: %w", err)
+		}
+		pwBlob = enc
+	}
+
+	if v.ID > 0 {
+		q := `UPDATE servers SET name=?, ip=?, port=?, username=?, remark=?, group_name=?, auth_type=?`
+		args := []any{v.Name, v.IP, port, v.Username, v.Remark, group, authType}
+		if pwBlob != "" {
 			q += `, password_encrypted=?`
-			args = append(args, blob)
+			args = append(args, pwBlob)
+		}
+		if keyBlob != "" {
+			q += `, private_key_encrypted=?`
+			args = append(args, keyBlob)
+		}
+		if passBlob != "" {
+			q += `, key_passphrase_encrypted=?`
+			args = append(args, passBlob)
+		}
+		// 切换认证方式时把另一种凭据清掉 ——
+		// 留着旧密码又换成私钥认证的话，界面上「已设置密码」还亮着，
+		// 用户会以为两种都能用。
+		if authType == AuthTypeKey && keyBlob != "" {
+			q += `, password_encrypted=''`
+		}
+		if authType == AuthTypePassword && pwBlob != "" {
+			q += `, private_key_encrypted='', key_passphrase_encrypted=''`
 		}
 		q += ` WHERE id=?`
 		args = append(args, v.ID)
@@ -539,15 +643,14 @@ func (s *Store) SaveServer(v Server, password string) (int, error) {
 		return v.ID, nil
 	}
 
-	if password == "" {
-		return 0, fmt.Errorf("新增服务器必须设置密码")
+	// 新增：至少要有一种凭据。
+	if pwBlob == "" && keyBlob == "" {
+		return 0, fmt.Errorf("新增服务器必须填写密码或私钥")
 	}
-	enc, err := secrets.Protect(password)
-	if err != nil {
-		return 0, fmt.Errorf("密码加密失败: %w", err)
-	}
-	res, err := s.db.Exec(`INSERT INTO servers (name, ip, port, username, password_encrypted, server_path, remark, group_name)
-		VALUES (?,?,?,?,?,?,?,?)`, v.Name, v.IP, port, v.Username, enc, v.ServerPath, v.Remark, group)
+	res, err := s.db.Exec(`INSERT INTO servers (name, ip, port, username, password_encrypted,
+		private_key_encrypted, key_passphrase_encrypted, server_path, remark, group_name, auth_type)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		v.Name, v.IP, port, v.Username, pwBlob, keyBlob, passBlob, v.ServerPath, v.Remark, group, authType)
 	if err != nil {
 		return 0, err
 	}
@@ -847,6 +950,52 @@ type HistoryPage struct {
 	PageSize int `json:"pageSize"`
 }
 
+// HistoryOrder 部署历史的排序方式。
+//
+// 排序必须在**服务端**做：客户端排序只能排当前这一页（10 条），
+// 翻页之后顺序又变了 —— 那不叫排序，叫骗人。
+type HistoryOrder string
+
+const (
+	// HistoryOrderTimeDesc 按时间倒序（新的在前）—— 默认。
+	HistoryOrderTimeDesc HistoryOrder = "time_desc"
+	// HistoryOrderTimeAsc 按时间正序（老的在前）。
+	HistoryOrderTimeAsc HistoryOrder = "time_asc"
+	// HistoryOrderDurationDesc 按总耗时倒序（最慢的在前）。
+	HistoryOrderDurationDesc HistoryOrder = "duration_desc"
+	// HistoryOrderDurationAsc 按总耗时正序（最快的在前）。
+	HistoryOrderDurationAsc HistoryOrder = "duration_asc"
+	// HistoryOrderStatus 按状态排序（失败的排前面，方便找问题）。
+	HistoryOrderStatus HistoryOrder = "status"
+	// HistoryOrderAppName 按应用名排序。
+	HistoryOrderAppName HistoryOrder = "app_name"
+	// HistoryOrderServerIP 按服务器 IP 排序。
+	HistoryOrderServerIP HistoryOrder = "server_ip"
+)
+
+// historyOrderSQL 把排序方式映射成 ORDER BY 子句。
+//
+// 只认白名单里的值 —— ORDER BY 后面拼不进参数化查询，
+// 拼字符串就必须是**固定的几句**，不能让调用方塞东西进来。
+func historyOrderSQL(order HistoryOrder) string {
+	switch order {
+	case HistoryOrderTimeAsc:
+		return `deployed_at ASC, id ASC`
+	case HistoryOrderDurationDesc:
+		return `duration_ms DESC, id DESC`
+	case HistoryOrderDurationAsc:
+		return `duration_ms ASC, id ASC`
+	case HistoryOrderStatus:
+		return `status ASC, deployed_at DESC, id DESC`
+	case HistoryOrderAppName:
+		return `app_name ASC, deployed_at DESC, id DESC`
+	case HistoryOrderServerIP:
+		return `server_ip ASC, deployed_at DESC, id DESC`
+	default:
+		return `deployed_at DESC, id DESC`
+	}
+}
+
 // ListHistoryPage 返回部署历史的一页。
 //
 // 排序固定为 **时间倒序**（新的在前），同一秒内多条时用 id 倒序兜底，
@@ -857,7 +1006,9 @@ type HistoryPage struct {
 //
 // 翻页用 LIMIT + OFFSET，不是把全部记录读进内存再切片 ——
 // 记录多了以后（几千条）后者会明显变慢。
-func (s *Store) ListHistoryPage(page, pageSize int) (HistoryPage, error) {
+//
+// order 传空或非法值时按时间倒序；排序在**全部记录**上做，不是只排当前页。
+func (s *Store) ListHistoryPage(page, pageSize int, order HistoryOrder) (HistoryPage, error) {
 	if page <= 0 {
 		page = 1
 	}
@@ -871,7 +1022,7 @@ func (s *Store) ListHistoryPage(page, pageSize int) (HistoryPage, error) {
 	rows, err := s.db.Query(`SELECT id, COALESCE(app_id,0), COALESCE(app_name,''), COALESCE(jar_name,''),
 		COALESCE(server_ip,''), COALESCE(status,''), COALESCE(deployed_at,''),
 		COALESCE(duration_ms,0), COALESCE(startup_ms,0)
-		FROM deploy_history ORDER BY deployed_at DESC, id DESC LIMIT ? OFFSET ?`,
+		FROM deploy_history ORDER BY `+historyOrderSQL(order)+` LIMIT ? OFFSET ?`,
 		pageSize, (page-1)*pageSize)
 	if err != nil {
 		return HistoryPage{}, err

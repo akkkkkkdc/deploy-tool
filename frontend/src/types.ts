@@ -8,6 +8,49 @@ export interface Server {
   remark: string
   group: string
   hasPassword: boolean
+  /** 认证方式：password（密码）/ key（私钥）。 */
+  authType: string
+  /** 是否已经存了私钥（只给标记，不给私钥正文）。 */
+  hasPrivateKey: boolean
+}
+
+/**
+ * 服务器的认证凭据（入参）。
+ *
+ * 私钥正文与口令只往上传，不往回传 —— 后端不回显它们。
+ */
+export interface ServerAuthInput {
+  /** 密码（authType=password 时用）。 */
+  password: string
+  /** 私钥正文（PEM / OpenSSH 格式，authType=key 时用）。 */
+  privateKey: string
+  /** 私钥口令（私钥本身带口令时才需要）。 */
+  passphrase: string
+}
+
+/** 服务器的认证方式。 */
+export type AuthType = 'password' | 'key'
+
+/** 导入配置的结果摘要。 */
+export interface ImportSummary {
+  /** 导入的文件路径。 */
+  path: string
+  /** 新建的服务器数。 */
+  serversAdded: number
+  /** 更新（复用已有）的服务器数。 */
+  serversUpdated: number
+  /** 新建的应用数。 */
+  appsAdded: number
+  /** 更新（复用已有）的应用数。 */
+  appsUpdated: number
+  /** 新建的分组数。 */
+  groupsAdded: number
+  /** 是否导入了全局设置。 */
+  settingsImported: boolean
+  /** 导入后仍然没有凭据的服务器名。 */
+  missingCredentials: string[]
+  /** 导入过程中的提醒。 */
+  warnings: string[]
 }
 
 export interface AppItem {
@@ -125,6 +168,58 @@ export interface LogLine {
   ts: string
 }
 
+/** 上一次部署的失败信息（「重试」「复制错误」用）。 */
+export interface DeployFailure {
+  /** 出错的应用 id（0 = 不知道）。 */
+  appId: number
+  /** 应用名。 */
+  appName: string
+  /** 这次的部署模式。 */
+  mode: DeployMode
+  /** 失败原因（后端给的原始信息）。 */
+  error: string
+}
+
+/** 远端部署目录里的一个日志文件。 */
+export interface RemoteLogFile {
+  /** 相对部署目录的路径，例如 logs/industry-error.log。 */
+  path: string
+  /** 文件名。 */
+  name: string
+  /** 字节数。 */
+  size: number
+  /** 修改时间（epoch 秒，0 = 未知）。 */
+  modUnix: number
+  /** 文件性质：error / success / debug / log。 */
+  kind: 'error' | 'success' | 'debug' | 'log'
+}
+
+/** 读到的远端日志内容。 */
+export interface RemoteLogContent {
+  path: string
+  content: string
+  /** 文件总字节数。 */
+  totalSize: number
+  /** 是否只取了尾部。 */
+  truncated: boolean
+  /** 远端文件编码：utf-8 / gbk / unknown。 */
+  encoding: string
+  /** 返回了多少行。 */
+  lines: number
+}
+
+/** 远端应用进程状态。 */
+export interface RemoteProcessStatus {
+  /** 找到的 pid 文件名。 */
+  pidFile: string
+  /** 进程号（0 = 没读到）。 */
+  pid: number
+  /** 进程还在不在。 */
+  alive: boolean
+  /** 补充说明。 */
+  note: string
+}
+
 export type Selection =
   | { kind: 'server'; id: number }
   | { kind: 'app'; id: number }
@@ -139,5 +234,6 @@ export type DialogState =
   | { type: 'template' }
   | { type: 'group'; group?: Group }
   | { type: 'move'; serverId: number }
+  | { type: 'remotelogs'; app: AppItem }
   | { type: 'confirm'; title: string; message: string; danger?: boolean; confirmText?: string; onConfirm: () => void }
   | null

@@ -39,7 +39,7 @@ func TestListHistoryPagePaging(t *testing.T) {
 	s := openTestStore(t)
 	seedHistory(t, s, 25)
 
-	p1, err := s.ListHistoryPage(1, HistoryPageSize)
+	p1, err := s.ListHistoryPage(1, HistoryPageSize, HistoryOrderTimeDesc)
 	if err != nil {
 		t.Fatalf("取第 1 页失败: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestListHistoryPagePaging(t *testing.T) {
 		t.Fatalf("第 1 页 %d 条，期望 10", len(p1.Items))
 	}
 
-	p2, err := s.ListHistoryPage(2, HistoryPageSize)
+	p2, err := s.ListHistoryPage(2, HistoryPageSize, HistoryOrderTimeDesc)
 	if err != nil {
 		t.Fatalf("取第 2 页失败: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestListHistoryPagePaging(t *testing.T) {
 		t.Fatalf("第 2 页 %d 条，期望 10", len(p2.Items))
 	}
 
-	p3, err := s.ListHistoryPage(3, HistoryPageSize)
+	p3, err := s.ListHistoryPage(3, HistoryPageSize, HistoryOrderTimeDesc)
 	if err != nil {
 		t.Fatalf("取第 3 页失败: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestListHistoryPagePaging(t *testing.T) {
 	}
 
 	// 越界页：空，但 Total 仍然是真实总数。
-	p4, err := s.ListHistoryPage(4, HistoryPageSize)
+	p4, err := s.ListHistoryPage(4, HistoryPageSize, HistoryOrderTimeDesc)
 	if err != nil {
 		t.Fatalf("取第 4 页失败: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestListHistoryPageDescending(t *testing.T) {
 	s := openTestStore(t)
 	seedHistory(t, s, 12)
 
-	p, err := s.ListHistoryPage(1, HistoryPageSize)
+	p, err := s.ListHistoryPage(1, HistoryPageSize, HistoryOrderTimeDesc)
 	if err != nil {
 		t.Fatalf("取第 1 页失败: %v", err)
 	}
@@ -115,7 +115,7 @@ func TestListHistoryPageDefaultSize(t *testing.T) {
 	s := openTestStore(t)
 	seedHistory(t, s, 25)
 
-	p, err := s.ListHistoryPage(1, 0)
+	p, err := s.ListHistoryPage(1, 0, HistoryOrderTimeDesc)
 	if err != nil {
 		t.Fatalf("取第 1 页失败: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestListHistoryPageOrderFollowsTime(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p, err := s.ListHistoryPage(1, HistoryPageSize)
+	p, err := s.ListHistoryPage(1, HistoryPageSize, HistoryOrderTimeDesc)
 	if err != nil {
 		t.Fatalf("取第 1 页失败: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestListHistoryPageOrderFollowsTime(t *testing.T) {
 func TestListHistoryPageEmpty(t *testing.T) {
 	s := openTestStore(t)
 
-	p, err := s.ListHistoryPage(1, HistoryPageSize)
+	p, err := s.ListHistoryPage(1, HistoryPageSize, HistoryOrderTimeDesc)
 	if err != nil {
 		t.Fatalf("空库取页失败: %v", err)
 	}

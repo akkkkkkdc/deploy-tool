@@ -13,16 +13,33 @@ const STATUS: Record<string, { text: string; cls: string }> = {
 /** 每页 10 条 —— 部署历史只是留个底，不需要一次铺开。 */
 const PAGE_SIZE = 10
 
+/**
+ * 排序方式。
+ *
+ * 排序在**服务端**做（后端对全部记录排序），不是把当前这 10 条在浏览器里排 ——
+ * 后者翻一页顺序就变了，等于没排。
+ */
+const SORT_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'time_desc', label: '时间：新的在前' },
+  { value: 'time_asc', label: '时间：老的在前' },
+  { value: 'duration_desc', label: '耗时：最长的在前' },
+  { value: 'duration_asc', label: '耗时：最快的在前' },
+  { value: 'status', label: '状态' },
+  { value: 'app_name', label: '应用名' },
+  { value: 'server_ip', label: '服务器 IP' },
+]
+
 export default function HistoryDialog({ onClose }: { onClose: () => void }) {
   const [rows, setRows] = useState<HistoryItem[]>([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
+  const [order, setOrder] = useState('time_desc')
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     let cancelled = false
     setLoading(true)
-    API.listHistoryPage(page, PAGE_SIZE)
+    API.listHistoryPage(page, PAGE_SIZE, order)
       .then((p) => {
         if (cancelled) return
         setTotal(p.total)
@@ -38,12 +55,33 @@ export default function HistoryDialog({ onClose }: { onClose: () => void }) {
     return () => {
       cancelled = true
     }
-  }, [page])
+  }, [page, order])
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  const sortLabel = SORT_OPTIONS.find((o) => o.value === order)?.label ?? ''
 
   return (
-    <Modal title="部署历史" sub={`共 ${total} 条 · 新的在前`} onClose={onClose} wide>
+    <Modal title="部署历史" sub={`共 ${total} 条 · ${sortLabel}`} onClose={onClose} wide>
+      <div className="history-toolbar">
+        <select
+          className="select"
+          value={order}
+          onChange={(e) => {
+            setOrder(e.target.value)
+            setPage(1) // 换排序要回到第一页，不然可能停在越界的空页上
+          }}
+          title="排序方式"
+        >
+          {SORT_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+        <span className="spacer" />
+        <span className="muted small">每页 {PAGE_SIZE} 条</span>
+      </div>
+
       {rows.length === 0 ? (
         <div className="log-empty" style={{ padding: '32px 0' }}>
           {loading ? '加载中…' : '还没有部署记录'}

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { API, errText, onEvent } from './api'
 import type {
   AppItem,
+  DeployFailure,
   DeployMode,
   DialogState,
   Group,
@@ -12,14 +13,9 @@ import type {
   Server,
   Settings,
 } from './types'
-import AppDialog from './components/AppDialog'
-import ConfirmDialog from './components/ConfirmDialog'
 import Console from './components/Console'
 import ContextMenu, { type MenuItem } from './components/ContextMenu'
 import DetailPanel from './components/DetailPanel'
-import GroupDialog from './components/GroupDialog'
-import HelpDialog from './components/HelpDialog'
-import HistoryDialog from './components/HistoryDialog'
 import Toasts, { type ToastItem, type ToastKind } from './components/Toast'
 import {
   IconCode,
@@ -35,10 +31,27 @@ import {
   IconSettings,
   IconTrash,
 } from './components/Icon'
-import ServerDialog from './components/ServerDialog'
-import SettingsDialog from './components/SettingsDialog'
 import Sidebar from './components/Sidebar'
-import TemplateDialog from './components/TemplateDialog'
+
+/**
+ * 弹窗按需加载。
+ *
+ * 11 个弹窗全打进主 chunk，启动时就得把用不上的代码全下载一遍、
+ * 全解析一遍 —— 白白拖慢启动。
+ * 用 lazy() 拆成独立 chunk：只有真的打开某个弹窗时才去加载那一份。
+ *
+ * 这些 chunk 从本地 wails:// scheme 取，本地读文件，微秒级，
+ * 用户感知不到 —— 真正省下来的是启动时那几百 KB 的解析开销。
+ */
+const AppDialog = lazy(() => import('./components/AppDialog'))
+const ConfirmDialog = lazy(() => import('./components/ConfirmDialog'))
+const GroupDialog = lazy(() => import('./components/GroupDialog'))
+const HelpDialog = lazy(() => import('./components/HelpDialog'))
+const HistoryDialog = lazy(() => import('./components/HistoryDialog'))
+const RemoteLogDialog = lazy(() => import('./components/RemoteLogDialog'))
+const ServerDialog = lazy(() => import('./components/ServerDialog'))
+const SettingsDialog = lazy(() => import('./components/SettingsDialog'))
+const TemplateDialog = lazy(() => import('./components/TemplateDialog'))
 
 const SIDEBAR_MIN = 260
 const SIDEBAR_MAX = 620
@@ -104,6 +117,10 @@ export default function App() {
   // Ctrl+F 通知控制台把焦点放到日志搜索框（每按一次 +1）。
   const [logSearchSignal, setLogSearchSignal] = useState(0)
   const logSeq = useRef(0)
+  // 上一次部署的目标与失败原因 —— 「重试」按钮要用。
+  // 放在 ref 里是因为 deploy:done 的回调是闭包，拿不到最新的 state。
+  const deployTargetRef = useRef<{ appId: number; appName: string; mode: DeployMode } | null>(null)
+  const [failure, setFailure] = useState<DeployFailure | null>(null)
   const toastSeq = useRef(0)
   const [toasts, setToasts] = useState<ToastItem[]>([])
 
@@ -261,16 +278,27 @@ export default function App() {
       setPhase(e.phase)
     })
 
-    const offStart = onEvent('deploy:start', (e: { appName: string; mode?: DeployMode }) => {
-      setRunning(true)
-      setPct(0)
-      setDeployMode(e.mode ?? 'full')
-      setPhase(initialPhase(e.mode))
-      setPhaseState('running')
-      setDurationMs(0)
-      setStartupMs(0)
-      setStatus(`正在部署 ${e.appName}…`)
-    })
+    const offStart = onEvent(
+      'deploy:start',
+      (e: { appId?: number; appName: string; mode?: DeployMode }) => {
+        setRunning(true)
+        setPct(0)
+        setDeployMode(e.mode ?? 'full')
+        setPhase(initialPhase(e.mode))
+        setPhaseState('running')
+        setDurationMs(0)
+        setStartupMs(0)
+        setStatus(`正在部署 ${e.appName}…`)
+        // 记下这次部署的目标 —— 失败后「重试」要按同样的方式再来一遍。
+        deployTargetRef.current = {
+          appId: e.appId ?? 0,
+          appName: e.appName,
+          mode: e.mode ?? 'full',
+        }
+        // 新的一轮开始，上一次的失败信息就没意义了。
+        setFailure(null)
+      },
+    )
 
     const offDone = onEvent(
       'deploy:done',
@@ -299,6 +327,12 @@ export default function App() {
           if (e.phase) setPhase(e.phase)
           setPhaseState('failed')
           setStatus(`部署失败：${e.error}`)
+          const t = deployTargetRef.current
+          setFailure(
+            t
+              ? { appId: t.appId, appName: t.appName, mode: t.mode, error: e.error }
+              : { appId: 0, appName: '', mode: 'full', error: e.error },
+          )
         }
         API.listHistoryPage(1, 1)
           .then((p) => setLastHistory(p.items[0] ?? null))
@@ -432,9 +466,41 @@ export default function App() {
     }
   }
 
+  /**
+   * 失败后重试：按上次的应用、同样的模式再来一遍。
+   *
+   * 「重试」最容易犯的错是丢参数 —— 上次是「只上传」还是「完整部署」，
+   * 重试时必须一样，所以模式存在 failure 里。
+   */
+  const retryLastFailure = () => {
+    if (!failure || running) return
+    const a = apps.find((x) => x.id === failure.appId)
+    if (!a) {
+      notify('找不到失败的那个应用了（可能已经被删除）', 'err')
+      return
+    }
+    void doDeploy(a, failure.mode)
+  }
+
+  /**
+   * 复制失败信息。
+   *
+   * 只复制一句「部署失败」没有用 —— 真正有用的是失败原因加上最后几行日志，
+   * 贴到群里别人才能看出问题在哪。
+   */
+  const copyFailure = () => {
+    if (!failure) return
+    const tail = logs
+      .slice(-20)
+      .map((l) => `${l.ts}  [${l.level}] ${l.text}`)
+      .join('\n')
+    const text = `部署失败：${failure.error}\n\n最近日志：\n${tail}`
+    navigator.clipboard?.writeText(text)
+    notify('失败信息已复制到剪贴板', 'ok')
+  }
+
   /** 回滚到远端历史里的上一个版本（最新那一版）。 */
-  const doRollback = async (a: AppItem) => {
-    let versions: JarVersion[]
+  const doRollback = async (a: AppItem) => {    let versions: JarVersion[]
     try {
       versions = await API.listJarVersions(a.id)
     } catch (e) {
@@ -456,8 +522,7 @@ export default function App() {
     })
   }
 
-  // ── 目标相关动作 ──────────────────────────────────────────────────────────
-  //
+  // ── 目标相关动作 ──────────────────────────────────────────────────────────  //
   // 这几个动作都**显式接收目标**，不读全局的 selection。
   //
   // 原因（踩过的坑）：右键菜单的 items 是在事件当轮创建并存进 state 的，
@@ -822,6 +887,7 @@ export default function App() {
                 })
             }
             onSelect={setSelection}
+            onOpenRemoteLogs={(app) => setDialog({ type: 'remotelogs', app })}
           />
 
           <Console
@@ -841,6 +907,9 @@ export default function App() {
             startupMs={startupMs}
             onClear={() => setLogs([])}
             focusSearchSignal={logSearchSignal}
+            failure={failure}
+            onRetry={retryLastFailure}
+            onCopyError={copyFailure}
             onExportLogs={(text) => {
               API.saveLogFile(text)
                 .then((path) => {
@@ -883,81 +952,100 @@ export default function App() {
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
 
-      {dialog?.type === 'server' && (
-        <ServerDialog
-          server={dialog.server}
-          groups={groups}
-          onClose={() => setDialog(null)}
-          onSaved={reload}
-          onRefresh={reload}
-        />
-      )}
+      {/*
+        弹窗全部按需加载，Suspense 兜住「chunk 还在路上」的那一瞬间。
+        fallback 给 null：弹窗本来就是点开才出现的，
+        加载期间多一个「加载中」的框反而碍眼。
+      */}
+      <Suspense fallback={null}>
+        {dialog?.type === 'server' && (
+          <ServerDialog
+            server={dialog.server}
+            groups={groups}
+            onClose={() => setDialog(null)}
+            onSaved={reload}
+            onRefresh={reload}
+          />
+        )}
 
-      {dialog?.type === 'app' && (
-        <AppDialog
-          app={dialog.app}
-          servers={servers}
-          presetServerId={dialog.presetServerId}
-          onClose={() => setDialog(null)}
-          onSaved={reload}
-        />
-      )}
+        {dialog?.type === 'app' && (
+          <AppDialog
+            app={dialog.app}
+            servers={servers}
+            presetServerId={dialog.presetServerId}
+            onClose={() => setDialog(null)}
+            onSaved={reload}
+          />
+        )}
 
-      {dialog?.type === 'settings' && (
-        <SettingsDialog onClose={() => setDialog(null)} onSaved={reload} />
-      )}
+        {dialog?.type === 'settings' && (
+          <SettingsDialog
+            onClose={() => setDialog(null)}
+            onSaved={reload}
+            onImported={reload}
+          />
+        )}
 
-      {dialog?.type === 'history' && <HistoryDialog onClose={() => setDialog(null)} />}
+        {dialog?.type === 'history' && <HistoryDialog onClose={() => setDialog(null)} />}
 
-      {dialog?.type === 'help' && <HelpDialog onClose={() => setDialog(null)} />}
+        {dialog?.type === 'remotelogs' && (
+          <RemoteLogDialog
+            app={dialog.app}
+            onClose={() => setDialog(null)}
+            notify={notify}
+          />
+        )}
 
-      {dialog?.type === 'template' && (
-        <TemplateDialog
-          appId={selection?.kind === 'app' ? selection.id : 0}
-          appName={selectedApp?.name ?? ''}
-          onClose={() => setDialog(null)}
-        />
-      )}
+        {dialog?.type === 'help' && <HelpDialog onClose={() => setDialog(null)} />}
 
-      {dialog?.type === 'group' && (
-        <GroupDialog
-          mode={dialog.group ? 'rename' : 'create'}
-          group={dialog.group}
-          groups={groups}
-          onClose={() => setDialog(null)}
-          onSubmit={(name) => {
-            const old = dialog.group?.name
-            setDialog(null)
-            if (old) void renameGroup(old, name)
-            else void createGroup(name)
-          }}
-        />
-      )}
+        {dialog?.type === 'template' && (
+          <TemplateDialog
+            appId={selection?.kind === 'app' ? selection.id : 0}
+            appName={selectedApp?.name ?? ''}
+            onClose={() => setDialog(null)}
+          />
+        )}
 
-      {dialog?.type === 'move' && (
-        <GroupDialog
-          mode="move"
-          group={groups.find((g) => g.name === servers.find((s) => s.id === dialog.serverId)?.group)}
-          groups={groups}
-          onClose={() => setDialog(null)}
-          onSubmit={(name) => {
-            const id = dialog.serverId
-            setDialog(null)
-            void moveServerToGroup(id, name)
-          }}
-        />
-      )}
+        {dialog?.type === 'group' && (
+          <GroupDialog
+            mode={dialog.group ? 'rename' : 'create'}
+            group={dialog.group}
+            groups={groups}
+            onClose={() => setDialog(null)}
+            onSubmit={(name) => {
+              const old = dialog.group?.name
+              setDialog(null)
+              if (old) void renameGroup(old, name)
+              else void createGroup(name)
+            }}
+          />
+        )}
 
-      {dialog?.type === 'confirm' && (
-        <ConfirmDialog
-          title={dialog.title}
-          message={dialog.message}
-          danger={dialog.danger}
-          confirmText={dialog.confirmText}
-          onConfirm={dialog.onConfirm}
-          onClose={() => setDialog(null)}
-        />
-      )}
+        {dialog?.type === 'move' && (
+          <GroupDialog
+            mode="move"
+            group={groups.find((g) => g.name === servers.find((s) => s.id === dialog.serverId)?.group)}
+            groups={groups}
+            onClose={() => setDialog(null)}
+            onSubmit={(name) => {
+              const id = dialog.serverId
+              setDialog(null)
+              void moveServerToGroup(id, name)
+            }}
+          />
+        )}
+
+        {dialog?.type === 'confirm' && (
+          <ConfirmDialog
+            title={dialog.title}
+            message={dialog.message}
+            danger={dialog.danger}
+            confirmText={dialog.confirmText}
+            onConfirm={dialog.onConfirm}
+            onClose={() => setDialog(null)}
+          />
+        )}
+      </Suspense>
     </div>
   )
 }

@@ -105,8 +105,10 @@ type JarVersion struct {
 // Options 一次部署的全部输入。
 type Options struct {
 	App      store.App
-	Password string
 	Settings store.Settings
+
+	// Auth 连接远端用的凭据（密码 / 私钥 / 私钥口令）。
+	Auth sshx.Auth
 
 	// Mode 走哪条路径；空串按 ModeFull 处理。
 	Mode Mode
@@ -217,7 +219,7 @@ func Run(ctx context.Context, opt Options) Result {
 	// 「SSH 连接失败：… 目标计算机积极拒绝」—— 跟"你 JDK 没配"八竿子打不着；
 	// 而且一次只报一个问题，用户得改一个、部署一次、又报一个。
 	progress(0, PhasePrepare)
-	pf := Preflight(app, opt.Settings, opt.Password, mode)
+	pf := Preflight(app, opt.Settings, opt.Auth, mode)
 	LogPreflight(log, pf)
 	if pf.Failed() {
 		return fail(log, progress, curPhase,
@@ -301,7 +303,7 @@ func Run(ctx context.Context, opt Options) Result {
 	progress(40, PhaseConnect)
 	logf("info", "正在连接 %s:%d ...", app.IP, app.Port)
 
-	conn, hostKey, err := sshx.Dial(app.IP, app.Port, app.Username, opt.Password,
+	conn, hostKey, err := sshx.Dial(app.IP, app.Port, app.Username, opt.Auth,
 		15*time.Second, opt.HostKeyCheck)
 	if err != nil {
 		return fail(log, progress, curPhase, "%s", err.Error())

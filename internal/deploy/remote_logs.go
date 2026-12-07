@@ -1,0 +1,384 @@
+package deploy
+
+import (
+	"fmt"
+	"path"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"deploytool/internal/sshx"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
+)
+
+// 远端日志的常见位置。
+//
+// 用户那边的真实结构是：
+//
+//	<部署目录>/
+//	  logs/
+//	    bak/
+//	    industry-debug.log
+//	    industry-error.log
+//	    industry-success.log
+//	  application.pid
+//	  deploy.txt
+//
+// 所以日志目录名不固定（logs / log），有的甚至直接放在部署目录下 ——
+// 下面几个候选都扫一遍，扫不到再说。
+var remoteLogDirs = []string{"logs", "log"}
+
+// remoteLogMaxDepth 日志目录往下最多扫几层。
+//
+// 用户的 logs/ 下面还有一层 bak/（历史归档），要能看到；
+// 再深就多半是别的东西了，不扫。
+const remoteLogMaxDepth = 2
+
+// remoteLogTailBytes 读日志尾部时最多取多少字节。
+//
+// 200 KB 大概是一两千行日志，够看现场了；又不会把整份几十 MB 的日志传回来。
+const remoteLogTailBytes = 200 * 1024
+
+// RemoteLogFile 远端的一个日志文件。
+type RemoteLogFile struct {
+	// Path 相对部署目录的路径，例如 logs/industry-error.log。
+	Path string `json:"path"`
+	// Name 文件名。
+	Name string `json:"name"`
+	// Size 字节数。
+	Size int64 `json:"size"`
+	// ModUnix 修改时间（epoch 秒，0 = 未知）。
+	ModUnix int64 `json:"modUnix"`
+	// Kind 文件性质：error / success / debug / log。
+	Kind string `json:"kind"`
+}
+
+// RemoteLogContent 读到的日志内容。
+type RemoteLogContent struct {
+	// Path 相对部署目录的路径。
+	Path string `json:"path"`
+	// Content 文本内容（已按远端编码解码）。
+	Content string `json:"content"`
+	// TotalSize 文件总字节数。
+	TotalSize int64 `json:"totalSize"`
+	// Truncated 是否只取了尾部。
+	Truncated bool `json:"truncated"`
+	// Encoding 远端文件的编码：utf-8 / gbk / unknown。
+	Encoding string `json:"encoding"`
+	// Lines 返回了多少行。
+	Lines int `json:"lines"`
+}
+
+// RemoteProcessStatus 远端应用进程的状态。
+type RemoteProcessStatus struct {
+	// PIDFile 找到的 pid 文件（相对部署目录）。
+	PIDFile string `json:"pidFile"`
+	// PID 进程号（0 = 没读到）。
+	PID int `json:"pid"`
+	// Alive 进程还在不在。
+	Alive bool `json:"alive"`
+	// Note 补充说明（比如 pid 文件读到了但进程已经没了）。
+	Note string `json:"note"`
+}
+
+// ListRemoteLogFiles 列出远端部署目录下的日志文件。
+//
+// 扫两处：部署目录本身（有的项目把日志直接放那儿），
+// 以及部署目录下的 logs/ 与 log/（含它们的下一层，比如 logs/bak/）。
+//
+// 全部走 SFTP，不在远端起 find/ls 进程 —— 不用跟各家的命令输出格式较劲，
+// 也不用担心路径里的特殊字符。
+func ListRemoteLogFiles(conn *sshx.Conn, dir string) ([]RemoteLogFile, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return nil, fmt.Errorf("未配置远端部署目录")
+	}
+
+	seen := map[string]bool{}
+	var out []RemoteLogFile
+
+	add := func(rel string, e sshx.RemoteEntry) {
+		if e.IsDir || !isLogFile(e.Name) {
+			return
+		}
+		if seen[rel] {
+			return
+		}
+		seen[rel] = true
+		out = append(out, RemoteLogFile{
+			Path:    rel,
+			Name:    e.Name,
+			Size:    e.Size,
+			ModUnix: e.ModTime.Unix(),
+			Kind:    logKind(e.Name),
+		})
+	}
+
+	// 部署目录本身
+	entries, err := conn.ListDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		add(e.Name, e)
+	}
+
+	// logs/ 与 log/
+	for _, sub := range remoteLogDirs {
+		base := sshx.JoinRemote(dir, sub)
+		entries, err := conn.ListDir(base)
+		if err != nil {
+			continue // 这个目录不存在，跳过
+		}
+		for _, e := range entries {
+			if !e.IsDir {
+				add(sub+"/"+e.Name, e)
+				continue
+			}
+			// 再往下一层（比如 logs/bak/）
+			if remoteLogMaxDepth < 2 {
+				continue
+			}
+			sub2, err2 := conn.ListDir(sshx.JoinRemote(base, e.Name))
+			if err2 != nil {
+				continue
+			}
+			for _, e2 := range sub2 {
+				add(sub+"/"+e.Name+"/"+e2.Name, e2)
+			}
+		}
+	}
+
+	// 新的在前；同样新的按名字排，顺序稳定。
+	sortRemoteLogs(out)
+	return out, nil
+}
+
+// sortRemoteLogs 按修改时间倒序排（新的在前），时间相同按名字排。
+func sortRemoteLogs(files []RemoteLogFile) {
+	// 简单插入排序：文件数量很少（几十个），不值得引 sort 的复杂比较。
+	for i := 1; i < len(files); i++ {
+		for j := i; j > 0; j-- {
+			a, b := files[j-1], files[j]
+			if a.ModUnix > b.ModUnix || (a.ModUnix == b.ModUnix && a.Path <= b.Path) {
+				break
+			}
+			files[j-1], files[j] = b, a
+		}
+	}
+}
+
+// isLogFile 这个文件算不算日志。
+func isLogFile(name string) bool {
+	lower := strings.ToLower(name)
+	return strings.Contains(lower, ".log")
+}
+
+// logKind 从文件名判断日志性质：error / success / debug / log。
+func logKind(name string) string {
+	lower := strings.ToLower(name)
+	switch {
+	case strings.Contains(lower, "error"), strings.Contains(lower, "fail"), strings.Contains(lower, "exception"):
+		return "error"
+	case strings.Contains(lower, "success"):
+		return "success"
+	case strings.Contains(lower, "debug"):
+		return "debug"
+	default:
+		return "log"
+	}
+}
+
+// ReadRemoteLogTail 读远端日志的尾部。
+//
+// relPath 是相对部署目录的路径（必须先过 ValidateRemoteRelPath）。
+func ReadRemoteLogTail(conn *sshx.Conn, dir, relPath string, maxBytes int64) (RemoteLogContent, error) {
+	if err := ValidateRemoteRelPath(relPath); err != nil {
+		return RemoteLogContent{}, err
+	}
+	full := sshx.JoinRemote(dir, relPath)
+	if full == "" {
+		return RemoteLogContent{}, fmt.Errorf("日志路径为空")
+	}
+
+	data, total, cutHead, err := conn.ReadFileTail(full, maxBytes)
+	if err != nil {
+		return RemoteLogContent{}, err
+	}
+	text, enc, lines := decodeRemoteText(data, cutHead)
+	return RemoteLogContent{
+		Path:      relPath,
+		Content:   text,
+		TotalSize: total,
+		Truncated: int64(len(data)) < total,
+		Encoding:  enc,
+		Lines:     lines,
+	}, nil
+}
+
+// ValidateRemoteRelPath 检查相对路径是否合法。
+//
+// 路径会拼进远端地址，挡掉「../」穿越和引号等特殊字符。
+func ValidateRemoteRelPath(relPath string) error {
+	p := strings.TrimSpace(relPath)
+	if p == "" {
+		return fmt.Errorf("日志路径为空")
+	}
+	if strings.HasPrefix(p, "/") || strings.Contains(p, "\\") {
+		return fmt.Errorf("日志路径必须是相对路径：%s", relPath)
+	}
+	if strings.Contains(p, "..") {
+		return fmt.Errorf("日志路径不合法：%s", relPath)
+	}
+	if strings.ContainsAny(p, "\"'`$;&|<>()\n\r\t*?[]{}!") {
+		return fmt.Errorf("日志路径含非法字符：%s", relPath)
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." {
+			return fmt.Errorf("日志路径不合法：%s", relPath)
+		}
+	}
+	return nil
+}
+
+// decodeRemoteText 把远端字节解码成文本。
+//
+// 远端日志的编码不一定：Linux 上的 Java 服务多半是 UTF-8，
+// 但也有 GBK 的。UTF-8 校验不过就按 GBK 解一次，总比显示乱码强。
+//
+// cutHead 表示数据是从文件中间截出来的（只取了尾部）——
+// 这时第一行可能是被切断的半个字符，先丢掉再判编码。
+func decodeRemoteText(data []byte, cutHead bool) (string, string, int) {
+	s := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if cutHead {
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			s = s[i+1:]
+		} else {
+			s = ""
+		}
+	}
+	// 去掉尾部可能残留的半个多字节字符（只在整体本来就是 UTF-8 时才动）。
+	s = trimPartialUTF8(s)
+	lines := 0
+	if s != "" {
+		lines = strings.Count(s, "\n")
+		if !strings.HasSuffix(s, "\n") {
+			lines++
+		}
+	}
+	if utf8.ValidString(s) {
+		return s, "utf-8", lines
+	}
+	dec := simplifiedchinese.GBK.NewDecoder()
+	if out, err := dec.String(s); err == nil {
+		return out, "gbk", lines
+	}
+	return s, "unknown", lines
+}
+
+// trimPartialUTF8 去掉尾部被切断的半个多字节字符。
+//
+// 截断日志（只取尾部 N 字节）经常停在多字节字符中间，比如 UTF-8 的「这」
+// 是 E8 BF 99，切断了只剩 E8 BF。这时整段其实仍是 UTF-8，只是最后那个字符
+// 残缺 —— 不处理的话会因为「非法 UTF-8」被整体按 GBK 解，满屏乱码。
+//
+// 两个条件都要满足才裁：
+//   1. 被裁掉的那几个字节**看起来**是一个被切断的多字节字符
+//      （合法起始字节 + 合法后续字节，且长度不够凑齐）；
+//   2. 裁完之后整段能合法解码。
+//
+// 第 1 条不能省 —— GBK 日志里「中文」是两个字节 D6 D0，
+// D0 单独拿出来也像个 UTF-8 起始字节。只看第 2 条的话，
+// 一份「abc中」这样的 GBK 日志会被裁掉尾巴，还被误标成 utf-8。
+func trimPartialUTF8(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	for k := 1; k <= 3 && k <= len(s); k++ {
+		if !looksLikePartialUTF8(s[len(s)-k:]) {
+			continue
+		}
+		candidate := s[:len(s)-k]
+		if utf8.ValidString(candidate) {
+			return candidate
+		}
+	}
+	return s
+}
+
+// looksLikePartialUTF8 这几个字节像是一个被切断的多字节字符。
+func looksLikePartialUTF8(tail string) bool {
+	if len(tail) == 0 {
+		return false
+	}
+	b0 := tail[0]
+	var need int
+	switch {
+	case b0 >= 0xC2 && b0 <= 0xDF:
+		need = 2
+	case b0 >= 0xE0 && b0 <= 0xEF:
+		need = 3
+	case b0 >= 0xF0 && b0 <= 0xF4:
+		need = 4
+	default:
+		return false // 不是合法的多字节起始字节
+	}
+	if len(tail) >= need {
+		return false // 长度够，不是残缺的
+	}
+	for i := 1; i < len(tail); i++ {
+		if tail[i] < 0x80 || tail[i] > 0xBF {
+			return false // 后续字节不合法，不是一个被切断的字符
+		}
+	}
+	return true
+}
+
+// CheckRemoteProcess 查远端应用进程还在不在。
+//
+// 靠部署目录里的 application.pid（Spring Boot 常见写法）：
+// 读到 pid 再用 kill -0 探一下 —— 那个进程号是纯数字，命令拼接没有风险。
+func CheckRemoteProcess(conn *sshx.Conn, dir string) RemoteProcessStatus {
+	st := RemoteProcessStatus{}
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		st.Note = "未配置远端部署目录"
+		return st
+	}
+
+	for _, name := range []string{"application.pid", "app.pid", "run.pid"} {
+		full := sshx.JoinRemote(dir, name)
+		data, err := conn.ReadFile(full, 64)
+		if err != nil {
+			continue
+		}
+		pid, perr := strconv.Atoi(strings.TrimSpace(string(data)))
+		if perr != nil || pid <= 0 {
+			continue
+		}
+		st.PIDFile = name
+		st.PID = pid
+		// kill -0 只做权限/存在性检查，不发信号。
+		out, err := conn.ExecCapture(fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", pid))
+		if err == nil {
+			if strings.TrimSpace(out) == "alive" {
+				st.Alive = true
+				st.Note = "进程在运行"
+			} else {
+				st.Note = "pid 文件还在，但进程已经不在了"
+			}
+		} else {
+			st.Note = "无法确认进程状态"
+		}
+		return st
+	}
+
+	st.Note = "部署目录里没有 pid 文件"
+	return st
+}
+
+// RemoteLogPathJoin 拼远端日志的完整路径（给下载用）。
+func RemoteLogPathJoin(dir, relPath string) string {
+	return path.Join(strings.TrimSpace(dir), strings.TrimSpace(relPath))
+}

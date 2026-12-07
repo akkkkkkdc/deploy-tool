@@ -19,6 +19,12 @@
   --surface-3: #2a3341;
   --border: #2f3846;
   --border-strong: #475364;
+  /* 悬停态描边：比 --border-strong 再亮一档 */
+  --border-hover: #57647a;
+  /* 比页面底色再深一档：日志区、代码块、远端日志浏览器的"终端"底色 */
+  --bg-deep: #0d1219;
+  /* 错误通知的底色（比表面深、带一点红） */
+  --err-surface: #24161a;
 
   /* ── 文本 ───────────────────────────────────────────── */
   /* 三级文本的对比度（对 --bg-elev）：
@@ -28,6 +34,10 @@
   --text: #edf1f7;
   --text-2: #b6c0ce;
   --text-3: #8d99a9;
+  /* 更弱的辅助文字：日志时间戳、空态提示 */
+  --text-muted: #7d8a9a;
+  /* 强调色底上的文字（主按钮） */
+  --text-on-accent: #ffffff;
 
   /* ── 语义色 ─────────────────────────────────────────── */
   --accent: #4c8dff;
@@ -42,6 +52,37 @@
   --warn-soft: rgba(214, 161, 42, 0.12);
   --err: #f0534a;
   --err-soft: rgba(240, 83, 74, 0.12);
+
+  /* ── 语义色的"浅一档文字" ─────────────────────────────
+     提示条、徽标、步骤条里的文字都比底色亮一档，
+     用它们而不是语义色本身，深底上才读得清。 */
+  --accent-text: #a9c7ff;
+  --ok-text: #7ee08b;
+  --warn-text: #e8c46a;
+  --err-text: #ff9b94;
+  /* 危险按钮 / 右键菜单里的危险项 */
+  --err-text-strong: #f0776f;
+  /* 危险按钮 hover */
+  --err-text-hover: #ff8b83;
+
+  /* ── 日志终端配色 ─────────────────────────────────────
+     日志区是"终端"底色，级别色跟界面主色不是一套，
+     单独一组，不跟上面的语义色混用。 */
+  --log-info: #d2dae5;
+  --log-cmd: #9aa6b5;
+  --log-ok: #56d364;
+  --log-warn: #e3b341;
+  --log-err: #f85149;
+
+  /* ── 滚动条 ───────────────────────────────────────────── */
+  --scrollbar: #39434f;
+  --scrollbar-hover: #4a5766;
+
+  /* ── 资源 ─────────────────────────────────────────────
+     下拉框的箭头是一张内嵌 SVG（data URI）。CSS 变量进不去
+     data URI 里面，所以这张图连同它的颜色统一放在这里，
+     app.css 只管 var(--select-chevron)。 */
+  --select-chevron: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239aa7b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");
 
   /* ── 尺寸 ───────────────────────────────────────────── */
   --r-xs: 3px;

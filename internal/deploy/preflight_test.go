@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"deploytool/internal/sshx"
 	"deploytool/internal/store"
 )
 
@@ -201,12 +202,31 @@ func TestPreflightMissingPassword(t *testing.T) {
 		},
 		store.Settings{}, "",
 	)
-	it, ok := hasIssue(pf, "没有可用密码")
+	it, ok := hasIssue(pf, "没有可用凭据")
 	if !ok {
-		t.Fatalf("应当报出没有可用密码，实际有：%s", titlesOf(pf))
+		t.Fatalf("应当报出没有可用凭据，实际有：%s", titlesOf(pf))
 	}
 	if it.Level != LevelErr {
-		t.Errorf("密码这一条应为 err，实际 %q", it.Level)
+		t.Errorf("凭据这一条应为 err，实际 %q", it.Level)
+	}
+}
+
+// TestPreflightPrivateKeyCountsAsCredential 只有私钥没有密码时不该报错。
+//
+// 私钥认证是后加的能力 —— 预检不能还按老规矩说"没填密码"。
+func TestPreflightPrivateKeyCountsAsCredential(t *testing.T) {
+	proj := makeProject(t)
+	pf := Preflight(
+		store.App{
+			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
+			JarName: "a.jar", ShName: "start.sh", LocalProjectPath: proj,
+		},
+		store.Settings{},
+		sshx.Auth{PrivateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----"},
+		ModeFull,
+	)
+	if _, ok := hasIssue(pf, "没有可用凭据"); ok {
+		t.Fatalf("配了私钥就不该报没有凭据，实际有：%s", titlesOf(pf))
 	}
 }
 
@@ -226,7 +246,7 @@ func TestPreflightBlocksBeforeSSH(t *testing.T) {
 			Name: "应用", ServerID: 1, IP: "127.0.0.1", Port: 22, Username: "root",
 			JarName: "a.jar", ShName: "start.sh", LocalProjectPath: proj,
 		},
-		Password: "pw",
+		Auth:     sshx.Auth{Password: "pw"},
 		Settings: store.Settings{JDKHome: filepath.Join(t.TempDir(), "nope")},
 		Log: func(level, text string) {
 			lines = append(lines, level+"|"+text)
@@ -353,7 +373,7 @@ func TestLogPreflightOutput(t *testing.T) {
 // preflightFull 是测试里的便捷封装：现有用例全部是完整部署场景。
 // 只重启 / 回滚这些不碰本地工程的模式，另有用例直接调 Preflight 传 mode。
 func preflightFull(app store.App, s store.Settings, password string) PreflightResult {
-	return Preflight(app, s, password, ModeFull)
+	return Preflight(app, s, sshx.Auth{Password: password}, ModeFull)
 }
 
 // TestPreflightRestartSkipsLocal 只重启 / 回滚不碰本地工程 ——
@@ -367,7 +387,7 @@ func TestPreflightRestartSkipsLocal(t *testing.T) {
 			JarName: "a.jar", ShName: "start.sh",
 			// 故意留空 / 留错：本地工程在只重启时根本用不上
 			LocalProjectPath: "",
-		}, store.Settings{}, "pw", mode)
+		}, store.Settings{}, sshx.Auth{Password: "pw"}, mode)
 
 		if pf.Failed() {
 			t.Fatalf("%s 模式不该因为本地工程配置拦下部署，实际：%s", mode, titlesOf(pf))
@@ -389,7 +409,7 @@ func TestPreflightUploadStillChecksProject(t *testing.T) {
 	pf := Preflight(store.App{
 		Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
 		JarName: "a.jar", ShName: "start.sh",
-	}, store.Settings{}, "pw", ModeUpload)
+	}, store.Settings{}, sshx.Auth{Password: "pw"}, ModeUpload)
 	if !pf.Failed() {
 		t.Fatal("只上传模式下本地项目路径没填必须拦下 —— 否则定位不到 jar")
 	}

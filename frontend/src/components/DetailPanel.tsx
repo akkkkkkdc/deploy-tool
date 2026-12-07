@@ -1,6 +1,7 @@
 import type { AppItem, Selection, Server, Settings } from '../types'
 import {
   IconFolderOpen,
+  IconLog,
   IconPackage,
   IconRocket,
 } from './Icon'
@@ -14,6 +15,8 @@ interface Props {
   onDeploy: (app: AppItem) => void
   onReveal: (path: string) => void
   onSelect: (s: Selection) => void
+  /** 打开远端日志浏览器。 */
+  onOpenRemoteLogs: (app: AppItem) => void
 }
 
 function PathCell({
@@ -145,6 +148,15 @@ export default function DetailPanel(p: Props) {
           <div className="sub">{a.jarName}</div>
         </div>
         <div className="detail-actions">
+          <button
+            className="btn btn-ghost"
+            disabled={p.running}
+            onClick={() => p.onOpenRemoteLogs(a)}
+            title="直接看远端 logs/ 目录下的日志（错误日志、成功日志）"
+          >
+            <IconLog size={14} />
+            远端日志
+          </button>
           <button
             className="btn btn-primary btn-lg"
             disabled={p.running}

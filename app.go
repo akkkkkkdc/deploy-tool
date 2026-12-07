@@ -115,8 +115,11 @@ func (a *App) ListServers() ([]store.Server, error) {
 	return st.ListServers()
 }
 
-// SaveServer 新增或更新服务器。password 留空表示保持原密码。
-func (a *App) SaveServer(s store.Server, password string) (int, error) {
+// SaveServer 新增或更新服务器。
+//
+// password / auth 里的私钥留空表示保持原值不变。
+// authType 决定用哪种方式认证：password（默认）或 key。
+func (a *App) SaveServer(s store.Server, password string, auth store.ServerAuth) (int, error) {
 	st, err := a.requireStore()
 	if err != nil {
 		return 0, err
@@ -133,7 +136,24 @@ func (a *App) SaveServer(s store.Server, password string) (int, error) {
 	if strings.TrimSpace(s.Username) == "" {
 		return 0, fmt.Errorf("用户名不能为空")
 	}
-	return st.SaveServer(s, password)
+	authType := strings.TrimSpace(s.AuthType)
+	if authType == "" {
+		authType = store.AuthTypePassword
+	}
+	if authType != store.AuthTypePassword && authType != store.AuthTypeKey {
+		return 0, fmt.Errorf("未知的认证方式：%s", authType)
+	}
+	// 密码是单独传的（历史原因），塞进 auth 里一起处理。
+	auth.Password = password
+
+	// 私钥贴错了要当场说清楚，别等到部署时连不上才回头找原因。
+	if strings.TrimSpace(auth.PrivateKey) != "" {
+		if err := sshx.ValidatePrivateKey(auth.PrivateKey, auth.Passphrase); err != nil {
+			return 0, err
+		}
+	}
+	s.AuthType = authType
+	return st.SaveServer(s, auth)
 }
 
 // DeleteServer 删除服务器及其下应用。
@@ -259,12 +279,15 @@ func (a *App) SaveSettings(s store.Settings) error {
 //
 // 每页 10 条 —— 部署历史只是留个底的辅助功能，没必要一次铺开。
 // pageSize 传 0 就用默认的每页 10 条。
-func (a *App) ListHistoryPage(page, pageSize int) (store.HistoryPage, error) {
+//
+// order 传排序方式（time_desc / time_asc / duration_desc / duration_asc /
+// status / app_name / server_ip），传空或非法值按时间倒序。
+func (a *App) ListHistoryPage(page, pageSize int, order string) (store.HistoryPage, error) {
 	st, err := a.requireStore()
 	if err != nil {
 		return store.HistoryPage{}, err
 	}
-	return st.ListHistoryPage(page, pageSize)
+	return st.ListHistoryPage(page, pageSize, store.HistoryOrder(order))
 }
 
 // HelpText 返回使用说明（Markdown）。
@@ -372,6 +395,99 @@ func (a *App) ForgetHostKey(host string, port int) error {
 	return st.DeleteHostKey(host, port)
 }
 
+// ImportSummary 导入结果摘要（给前端显示）。
+type ImportSummary struct {
+	// Path 导入的文件路径。
+	Path string `json:"path"`
+	store.ImportResult
+}
+
+// ExportConfig 把当前配置导出成一个 JSON 文件。
+//
+// 走系统「另存为」对话框，用户自己决定存到哪。返回落盘路径，
+// 用户取消时返回空串。
+//
+// 导出文件里**不含密码和私钥** —— 那些用 DPAPI 加密，
+// 密文跟当前 Windows 账户绑定，搬到别的机器上解不开。
+func (a *App) ExportConfig() (string, error) {
+	st, err := a.requireStore()
+	if err != nil {
+		return "", err
+	}
+	if a.ctx == nil {
+		return "", fmt.Errorf("后端未就绪")
+	}
+	cfg, err := st.ExportConfig()
+	if err != nil {
+		return "", err
+	}
+	data, err := store.MarshalConfig(cfg)
+	if err != nil {
+		return "", err
+	}
+
+	name := fmt.Sprintf("deploy-tool-config-%s.json", time.Now().Format("20060102-150405"))
+	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "导出配置",
+		DefaultFilename: name,
+		Filters: []runtime.FileFilter{
+			{DisplayName: "配置文件 (*.json)", Pattern: "*.json"},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(path) == "" {
+		return "", nil // 用户取消了
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return "", fmt.Errorf("写配置文件失败: %w", err)
+	}
+	return path, nil
+}
+
+// ImportConfig 从 JSON 文件导入配置。
+//
+// 走系统「打开文件」对话框。导入是**合并**，不是覆盖：
+// 认得出的服务器 / 应用就地更新，认不上的新建。
+func (a *App) ImportConfig() (ImportSummary, error) {
+	st, err := a.requireStore()
+	if err != nil {
+		return ImportSummary{}, err
+	}
+	if a.ctx == nil {
+		return ImportSummary{}, fmt.Errorf("后端未就绪")
+	}
+
+	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "导入配置",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "配置文件 (*.json)", Pattern: "*.json"},
+			{DisplayName: "所有文件 (*.*)", Pattern: "*.*"},
+		},
+	})
+	if err != nil {
+		return ImportSummary{}, err
+	}
+	if strings.TrimSpace(path) == "" {
+		return ImportSummary{}, fmt.Errorf("用户取消了导入")
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ImportSummary{}, fmt.Errorf("读配置文件失败: %w", err)
+	}
+	cfg, err := store.ParseConfig(data)
+	if err != nil {
+		return ImportSummary{}, err
+	}
+	res, err := st.ImportConfig(cfg)
+	if err != nil {
+		return ImportSummary{}, err
+	}
+	return ImportSummary{Path: path, ImportResult: res}, nil
+}
+
 // ─── 连接测试 ────────────────────────────────────────────────────────────────
 
 // TestResult 连接测试结果。
@@ -382,12 +498,17 @@ type TestResult struct {
 }
 
 // TestConnection 测试 SSH 连通性。
-func (a *App) TestConnection(host string, port int, user, password string) TestResult {
+//
+// auth 里可以给密码、也可以给私钥 —— 两种都能试。
+func (a *App) TestConnection(host string, port int, user string, auth store.ServerAuth) TestResult {
 	if port <= 0 {
 		port = 22
 	}
 	if strings.TrimSpace(host) == "" || strings.TrimSpace(user) == "" {
 		return TestResult{OK: false, Message: "IP 地址和用户名不能为空"}
+	}
+	if auth.Empty() {
+		return TestResult{OK: false, Message: "请填写密码或私钥"}
 	}
 
 	st, err := a.requireStore()
@@ -403,7 +524,7 @@ func (a *App) TestConnection(host string, port int, user, password string) TestR
 		return nil
 	}
 
-	conn, info, err := sshx.Dial(host, port, user, password, 10*time.Second, check)
+	conn, info, err := sshx.Dial(host, port, user, sshAuth("", auth), 10*time.Second, check)
 	if err != nil {
 		return TestResult{OK: false, Message: err.Error()}
 	}
@@ -595,7 +716,7 @@ func (a *App) StartDeploy(appID int, mode string, rollbackVersion string) error 
 	//
 	// 这里直接返回的话，用户只能看到"密码没填"这一条，
 	// 其它没配好的地方（JDK、Maven、本地项目路径…）要等改完密码再点一次部署才看得到。
-	srv, password, err := st.GetServer(ap.ServerID)
+	srv, auth, err := st.GetServer(ap.ServerID)
 	if err != nil {
 		a.mu.Lock()
 		a.running = false
@@ -648,7 +769,7 @@ func (a *App) StartDeploy(appID int, mode string, rollbackVersion string) error 
 
 		result := deploy.Run(ctx, deploy.Options{
 			App:             ap,
-			Password:        password,
+			Auth:            sshAuth(srv.AuthType, auth),
 			Settings:        settings,
 			Mode:            deploy.Mode(mode),
 			RollbackVersion: rollbackVersion,
@@ -738,7 +859,7 @@ func (a *App) ListJarVersions(appID int) ([]deploy.JarVersion, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
 	}
-	srv, password, err := st.GetServer(ap.ServerID)
+	srv, auth, err := st.GetServer(ap.ServerID)
 	if err != nil {
 		return nil, err
 	}
@@ -751,7 +872,7 @@ func (a *App) ListJarVersions(appID int) ([]deploy.JarVersion, error) {
 		return nil
 	}
 
-	conn, _, err := sshx.Dial(srv.IP, srv.Port, srv.Username, password, 15*time.Second, check)
+	conn, _, err := sshx.Dial(srv.IP, srv.Port, srv.Username, sshAuth(srv.AuthType, auth), 15*time.Second, check)
 	if err != nil {
 		return nil, err
 	}
@@ -761,7 +882,182 @@ func (a *App) ListJarVersions(appID int) ([]deploy.JarVersion, error) {
 	return deploy.ListRemoteJarVersions(conn, dir, jarBase)
 }
 
+// ─── 远端日志与状态 ──────────────────────────────────────────────────────────
+
+// dialApp 连到某个应用所在的服务器。
+//
+// 远端日志/状态这类只读操作都要先建连接 —— 建完必须由调用方 Close。
+func (a *App) dialApp(appID int) (*sshx.Conn, store.App, error) {
+	st, err := a.requireStore()
+	if err != nil {
+		return nil, store.App{}, err
+	}
+	ap, err := st.GetApp(appID)
+	if err != nil {
+		return nil, store.App{}, err
+	}
+	srv, auth, err := st.GetServer(ap.ServerID)
+	if err != nil {
+		return nil, store.App{}, err
+	}
+	known, has := st.GetHostKey(srv.IP, srv.Port)
+	check := func(fp string) error {
+		if has && fp != known {
+			return fmt.Errorf("主机密钥指纹不一致：已记录 %s，本次 %s。\n可能存在中间人攻击，或服务器已重装。\n如确认无误，请到「设置 → 主机密钥」删除记录后重试。", known, fp)
+		}
+		return nil
+	}
+	conn, _, err := sshx.Dial(srv.IP, srv.Port, srv.Username, sshAuth(srv.AuthType, auth), 15*time.Second, check)
+	if err != nil {
+		return nil, ap, err
+	}
+	return conn, ap, nil
+}
+
+// ListRemoteLogs 列出远端部署目录下的日志文件。
+//
+// 用户的典型结构是 <部署目录>/logs/industry-error.log、industry-success.log，
+// 下面还有一层 bak/。这里都扫出来，并且标好哪个是错误日志、哪个是成功日志。
+func (a *App) ListRemoteLogs(appID int) ([]deploy.RemoteLogFile, error) {
+	conn, ap, err := a.dialApp(appID)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	dir := deploy.RemoteDir(ap)
+	if dir == "" {
+		return nil, fmt.Errorf("未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
+	}
+	return deploy.ListRemoteLogFiles(conn, dir)
+}
+
+// ReadRemoteLog 读远端日志文件的尾部内容。
+//
+// maxBytes 传 0 用后端默认（200 KB 尾部）。
+func (a *App) ReadRemoteLog(appID int, relPath string, maxBytes int64) (deploy.RemoteLogContent, error) {
+	conn, ap, err := a.dialApp(appID)
+	if err != nil {
+		return deploy.RemoteLogContent{}, err
+	}
+	defer conn.Close()
+
+	dir := deploy.RemoteDir(ap)
+	if dir == "" {
+		return deploy.RemoteLogContent{}, fmt.Errorf("未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
+	}
+	return deploy.ReadRemoteLogTail(conn, dir, relPath, maxBytes)
+}
+
+// DownloadRemoteLog 把远端日志下载到本地。
+//
+// 走系统「另存为」对话框，用户自己决定存到哪；返回落盘路径，
+// 用户取消时返回空串。
+func (a *App) DownloadRemoteLog(appID int, relPath string) (string, error) {
+	if err := deploy.ValidateRemoteRelPath(relPath); err != nil {
+		return "", err
+	}
+	conn, ap, err := a.dialApp(appID)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+
+	dir := deploy.RemoteDir(ap)
+	if dir == "" {
+		return "", fmt.Errorf("未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
+	}
+
+	name := relPath
+	if i := strings.LastIndexAny(name, "/\\"); i >= 0 {
+		name = name[i+1:]
+	}
+	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "下载远端日志",
+		DefaultFilename: name,
+		Filters: []runtime.FileFilter{
+			{DisplayName: "文本文件 (*.log)", Pattern: "*.log"},
+			{DisplayName: "所有文件 (*.*)", Pattern: "*.*"},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(path) == "" {
+		return "", nil // 用户取消了
+	}
+
+	full := deploy.RemoteLogPathJoin(dir, relPath)
+	if err := conn.DownloadFile(full, path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// RemoteStatus 查远端应用进程的状态（在不在）。
+func (a *App) RemoteStatus(appID int) (deploy.RemoteProcessStatus, error) {
+	conn, ap, err := a.dialApp(appID)
+	if err != nil {
+		return deploy.RemoteProcessStatus{}, err
+	}
+	defer conn.Close()
+
+	dir := deploy.RemoteDir(ap)
+	if dir == "" {
+		return deploy.RemoteProcessStatus{}, fmt.Errorf("未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
+	}
+	return deploy.CheckRemoteProcess(conn, dir), nil
+}
+
 // ─── 辅助 ────────────────────────────────────────────────────────────────────
+
+// sshAuth 把库里存的认证凭据转成 sshx 要的形状。
+//
+// **只给一种方式** —— 用哪种由服务器配置说了算。
+// 密码和私钥一起递上去的话，服务器可能挑到用户没打算用的那种，
+// 报出来的错（"认证失败"）更难猜。
+func sshAuth(authType string, a store.ServerAuth) sshx.Auth {
+	switch authType {
+	case store.AuthTypeKey:
+		return sshx.Auth{PrivateKey: a.PrivateKey, Passphrase: a.Passphrase}
+	case store.AuthTypePassword:
+		return sshx.Auth{Password: a.Password}
+	default:
+		// 没指定（测试连接时前端只填了一种）：有私钥用私钥，否则用密码。
+		if a.HasKey() {
+			return sshx.Auth{PrivateKey: a.PrivateKey, Passphrase: a.Passphrase}
+		}
+		return sshx.Auth{Password: a.Password}
+	}
+}
+
+// PickPrivateKeyFile 弹文件对话框选一个私钥文件，把内容读回来。
+//
+// 只返回内容，不返回路径 —— 前端拿到的就是可以粘进输入框的私钥正文。
+// 用户取消时返回空串。
+func (a *App) PickPrivateKeyFile() (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("后端未就绪")
+	}
+	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "选择 SSH 私钥文件",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "私钥文件 (*.pem;*.key;id_*;*.pub)", Pattern: "*.pem;*.key;id_*;*.pub"},
+			{DisplayName: "所有文件 (*.*)", Pattern: "*.*"},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(path) == "" {
+		return "", nil // 用户取消了
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("读取私钥文件失败: %w", err)
+	}
+	return string(data), nil
+}
 
 // ShowMainWindow 把主窗口叫到前台（托盘图标用）。
 //
