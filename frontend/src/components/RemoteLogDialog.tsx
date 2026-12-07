@@ -1,6 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { API, errText } from '../api'
-import type { AppItem, RemoteLogContent, RemoteLogFile, RemoteProcessStatus } from '../types'
+import type {
+  AppItem,
+  RemoteLogContent,
+  RemoteLogEntry,
+  RemoteLogFile,
+  RemoteProcessStatus,
+} from '../types'
 import { IconCopy, IconDownload, IconRefresh } from './Icon'
 import Modal from './Modal'
 import type { ToastKind } from './Toast'
@@ -159,12 +165,58 @@ export default function RemoteLogDialog({ app, onClose, notify }: Props) {
     notify('日志内容已复制到剪贴板', 'ok')
   }
 
+  // ── 按时间跳转 ─────────────────────────────────────────────────────────
+  //
+  // 用户 12-07 提的：日志一大就找不到某个时刻，只能靠肉眼扫。
+  // 这里把带时间戳的行挑出来，做成一个「时间轴」：
+  // 下拉直接跳到某个时刻，上一条 / 下一条在时间点之间挪。
+
+  /** 正文按行切开（行号和后端给的 entry.line 对得上）。 */
+  const lines = useMemo(() => (content ? content.content.split('\n') : []), [content])
+
+  /** 行号 -> 那一条的时间信息。 */
+  const entryByLine = useMemo(() => {
+    const m = new Map<number, RemoteLogEntry>()
+    for (const e of content?.entries ?? []) m.set(e.line, e)
+    return m
+  }, [content])
+
+  /** 时间轴上的第几条（0 起；-1 = 还没选）。 */
+  const [curEntry, setCurEntry] = useState(-1)
+
+  // 换文件时重置选择
+  useEffect(() => {
+    setCurEntry(-1)
+  }, [selected, content])
+
+  /** 跳到第几条（越界就停住）。 */
+  const gotoEntry = useCallback(
+    (i: number) => {
+      const n = content?.entries.length ?? 0
+      if (n === 0) return
+      setCurEntry(Math.max(0, Math.min(n - 1, i)))
+    },
+    [content],
+  )
+
+  // 选中变了就把那一行滚到中间
+  const lineRefs = useRef(new Map<number, HTMLDivElement>())
+  useEffect(() => {
+    if (curEntry < 0) return
+    const e = content?.entries[curEntry]
+    if (!e) return
+    lineRefs.current.get(e.line)?.scrollIntoView({ block: 'center' })
+  }, [curEntry, content])
+
+  /** 当前定位到的那条时间。 */
+  const curTS = curEntry >= 0 ? content?.entries[curEntry]?.ts ?? '' : ''
+
   return (
     <Modal
       title="远端日志"
       sub={`${app.name} · ${app.ip}`}
       onClose={onClose}
-      wide
+      wider
       footer={
         <>
           <span className="muted">
@@ -276,7 +328,90 @@ export default function RemoteLogDialog({ app, onClose, notify }: Props) {
                     </span>
                   </span>
                 </div>
-                <pre className="remote-log-body">{content.content || '（文件是空的）'}</pre>
+                {content.entries.length > 0 && (
+                  <div className="remote-log-nav">
+                    <select
+                      className="select"
+                      aria-label="日志时间轴"
+                      value={curEntry}
+                      onChange={(e) => gotoEntry(Number(e.target.value))}
+                      title="跳到某个时刻"
+                    >
+                      <option value={-1}>跳到时间…</option>
+                      {content.entries.map((e, i) => (
+                        <option key={`${e.line}-${i}`} value={i}>
+                          {e.ts}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => gotoEntry(curEntry - 1)}
+                      disabled={curEntry <= 0}
+                      title="上一条"
+                    >
+                      上一条
+                    </button>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => gotoEntry(curEntry + 1)}
+                      disabled={curEntry >= content.entries.length - 1}
+                      title="下一条"
+                    >
+                      下一条
+                    </button>
+                    <span className="muted small nowrap">
+                      {curEntry >= 0
+                        ? `${curEntry + 1} / ${content.entries.length}`
+                        : `${content.entries.length} 个时间点`}
+                      {curTS ? ` · ${curTS}` : ''}
+                    </span>
+                  </div>
+                )}
+                <div className="remote-log-body">
+                  {lines.length === 0 ? (
+                    <div className="muted">（文件是空的）</div>
+                  ) : (
+                    lines.map((line, i) => {
+                      const e = entryByLine.get(i)
+                      const isCurrent = !!e && content.entries[curEntry]?.line === i
+                      // 时间戳在这一行里的位置 —— 拆出来好把它高亮出来。
+                      const at = e ? line.indexOf(e.ts) : -1
+                      const head = at >= 0 ? line.slice(0, at) : ''
+                      const ts = at >= 0 && e ? line.slice(at, at + e.ts.length) : ''
+                      const tail = at >= 0 && e ? line.slice(at + e.ts.length) : line
+                      return (
+                        <div
+                          key={i}
+                          ref={(el) => {
+                            if (el) lineRefs.current.set(i, el)
+                            else lineRefs.current.delete(i)
+                          }}
+                          className={
+                            'log-line' +
+                            (e ? ' is-entry' : ' is-cont') +
+                            (isCurrent ? ' is-current' : '')
+                          }
+                          onClick={() => {
+                            if (!e) return
+                            const idx = content.entries.indexOf(e)
+                            if (idx >= 0) setCurEntry(idx)
+                          }}
+                        >
+                          {at >= 0 ? (
+                            <>
+                              {head}
+                              <span className="log-ts">{ts}</span>
+                              {tail}
+                            </>
+                          ) : (
+                            line
+                          )}
+                        </div>
+                      )
+                    })
+                  )}
+                </div>
               </>
             ) : (
               <div className="log-empty">选一个日志文件看看</div>

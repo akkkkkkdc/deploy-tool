@@ -1057,14 +1057,67 @@ mark.hit {
   min-height: 0;
   overflow: auto;
   margin: 0;
-  padding: 10px 12px;
+  padding: 4px 0 10px;
   font-family: var(--mono);
   font-size: var(--fs-sm);
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
+  line-height: 1.55;
   color: var(--text);
   user-select: text;
+}
+
+/* 一行一行渲染：时间戳高亮、续行缩进、条目之间留缝 */
+.log-line {
+  padding: 0 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* 续行（堆栈那一坨）：缩进去、变淡，别跟正经日志抢注意力 */
+.log-line.is-cont {
+  padding-left: 28px;
+  color: var(--text-2);
+}
+
+/* 每条日志之间留点缝，不然全挤成一坨 */
+.log-line.is-entry {
+  margin-top: 6px;
+}
+
+.log-line:hover {
+  background: var(--surface-3);
+}
+
+/* 当前定位到的那条 */
+.log-line.is-current {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.log-ts {
+  color: var(--accent-text);
+}
+
+/* 时间轴工具条 */
+.remote-log-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.remote-log-nav .select {
+  width: auto;
+  height: 26px;
+  padding: 0 24px 0 8px;
+  font-size: var(--fs-sm);
+  font-family: var(--mono);
+  max-width: 200px;
+}
+
+.remote-log-nav .nowrap {
+  white-space: nowrap;
 }
 
 .phase {
@@ -1478,6 +1531,11 @@ mark.hit {
 
 .modal.wide {
   width: 680px;
+}
+
+/* 日志浏览器这种要放左右两栏的，再宽一点 */
+.modal.wider {
+  width: 1080px;
 }
 
 /* 弹窗容器带 tabIndex={-1}：里面一个可聚焦元素都没有时，

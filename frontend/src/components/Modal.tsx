@@ -5,6 +5,8 @@ interface Props {
   title: string
   sub?: string
   wide?: boolean
+  /** 更宽（1080px）—— 日志浏览器这种要放左右两栏的用。 */
+  wider?: boolean
   children: ReactNode
   footer?: ReactNode
   onClose: () => void
@@ -119,7 +121,7 @@ export default function Modal(p: Props) {
     >
       <div
         ref={modalRef}
-        className={'modal' + (p.wide ? ' wide' : '')}
+        className={'modal' + (p.wide ? ' wide' : '') + (p.wider ? ' wider' : '')}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

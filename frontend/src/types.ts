@@ -218,6 +218,18 @@ export interface RemoteLogContent {
   lineTruncated: boolean
   /** 行数上限（200）。界面用它提示「只显示最后 N 行」。 */
   maxLines: number
+  /** 带时间戳的那些行 —— 界面靠它做「按时间跳转」。 */
+  entries: RemoteLogEntry[]
+}
+
+/** 日志里带时间戳的一行。 */
+export interface RemoteLogEntry {
+  /** 行号（0 起，对应 content 的行）。 */
+  line: number
+  /** 时间文本，原样保留（如 "2026-12-07 10:00:01"）。 */
+  ts: string
+  /** epoch 毫秒（本地时区）。只有时分秒的行用推断出来的日期。 */
+  ms: number
 }
 
 /** 远端应用进程状态。 */

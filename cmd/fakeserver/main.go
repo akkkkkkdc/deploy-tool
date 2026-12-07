@@ -85,7 +85,10 @@ func buildDemoTree(appDir string) error {
 		filepath.Join(appDir, "logs", "industry-error.log"):
 			"2026-12-07 10:00:01 ERROR 应用启动失败\n" +
 				"java.lang.NullPointerException: 参数为空\n" +
-				"2026-12-07 10:00:02 ERROR 重试一次\n",
+				"\tat com.industry.boot.Application.run(Application.java:42)\n" +
+				"\tat com.industry.boot.Application.main(Application.java:19)\n" +
+				"2026-12-07 10:00:02 WARN 正在重试\n" +
+				"2026-12-07 10:00:03 ERROR 重试一次，还是不行\n",
 		filepath.Join(appDir, "logs", "industry-success.log"):
 			"2026-12-07 10:00:03 INFO 部署成功\n",
 		filepath.Join(appDir, "logs", "industry-debug.log"):

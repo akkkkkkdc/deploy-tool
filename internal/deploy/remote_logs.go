@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"deploytool/internal/sshx"
@@ -87,6 +88,22 @@ type RemoteLogContent struct {
 	LineTruncated bool `json:"lineTruncated"`
 	// MaxLines 行数上限（200）。界面用它提示「只显示最后 N 行」。
 	MaxLines int `json:"maxLines"`
+	// Entries 带时间戳的那些行 —— 界面靠它做「按时间跳转」。
+	Entries []RemoteLogEntry `json:"entries"`
+}
+
+// RemoteLogEntry 日志里带时间戳的一行。
+//
+// 有了它界面才能按时间找日志：列出所有时间点、上一条 / 下一条、
+// 直接跳到某个时刻。
+type RemoteLogEntry struct {
+	// Line 行号（0 起，对应 Content 里的行）。
+	Line int `json:"line"`
+	// TS 时间文本，原样保留（如 "2026-12-07 10:00:01"）。
+	TS string `json:"ts"`
+	// Ms epoch 毫秒（本地时区）。
+	// 只有时分秒的行用推断出来的日期补齐。
+	Ms int64 `json:"ms"`
 }
 
 // RemoteProcessStatus 远端应用进程的状态。
@@ -355,7 +372,104 @@ func ReadRemoteLogTail(conn *sshx.Conn, dir, relPath string, maxBytes int64) (Re
 		Lines:         lines,
 		LineTruncated: lineCut,
 		MaxLines:      remoteLogMaxLines,
+		Entries:       parseLogEntries(text),
 	}, nil
+}
+
+// logTSRe 匹配行首的时间戳。
+//
+//	2026-12-07 10:00:01          常见格式
+//	2026-12-07T10:00:01.123      ISO
+//	2026-12-07 10:00:01,123      logback 默认（逗号毫秒）
+//	[2026-12-07 10:00:01]        带方括号
+//	10:00:01                     只有时分秒（日期靠上下文推断）
+var logTSRe = regexp.MustCompile(`^\[?\s*(?:(\d{4})-(\d{2})-(\d{2})[ T])?(\d{1,2}):(\d{2}):(\d{2})([.,]\d{1,3})?`)
+
+// parseLogEntries 从日志文本里找出带时间戳的行。
+//
+// 日志里时间戳不一定带日期（只有 10:00:01），这种用「最近一条带日期的」
+// 的日期补上；一条带日期的都没有，就用文件里第一条带日期的补。
+func parseLogEntries(text string) []RemoteLogEntry {
+	lines := strings.Split(text, "\n")
+
+	type raw struct {
+		line    int
+		ts      string
+		hasDate bool
+		date    [3]int // 年 月 日
+		clock   [4]int // 时 分 秒 毫秒
+	}
+	var raws []raw
+	var firstDate [3]int
+	haveFirstDate := false
+
+	for i, line := range lines {
+		m := logTSRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		r := raw{line: i}
+		// 时间文本从第一个数字开始（前面可能有 "[" 和空格）。
+		if p := strings.IndexFunc(m[0], isDigitRune); p >= 0 {
+			r.ts = m[0][p:]
+		} else {
+			r.ts = m[0]
+		}
+		if m[1] != "" {
+			r.hasDate = true
+			r.date = [3]int{atoiOrZero(m[1]), atoiOrZero(m[2]), atoiOrZero(m[3])}
+			if !haveFirstDate {
+				firstDate = r.date
+				haveFirstDate = true
+			}
+		}
+		r.clock = [4]int{atoiOrZero(m[4]), atoiOrZero(m[5]), atoiOrZero(m[6]), millisOf(m[7])}
+		raws = append(raws, r)
+	}
+
+	out := make([]RemoteLogEntry, 0, len(raws))
+	var curDate [3]int
+	curOK := false
+	for _, r := range raws {
+		date := curDate
+		if r.hasDate {
+			date = r.date
+			curDate = r.date
+			curOK = true
+		} else if !curOK {
+			date = firstDate
+		}
+		t := time.Date(date[0], time.Month(date[1]), date[2],
+			r.clock[0], r.clock[1], r.clock[2], r.clock[3]*int(time.Millisecond), time.Local)
+		out = append(out, RemoteLogEntry{Line: r.line, TS: r.ts, Ms: t.UnixMilli()})
+	}
+	return out
+}
+
+// isDigitRune 判断是不是数字字符。
+func isDigitRune(r rune) bool { return r >= '0' && r <= '9' }
+
+// atoiOrZero 解析数字，失败返回 0。
+func atoiOrZero(s string) int {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// millisOf 解析 ",123" / ".123" 里的毫秒。
+//
+// 不足三位按补零算（Java 的 SSS 会补齐成三位）。
+func millisOf(s string) int {
+	if len(s) < 2 {
+		return 0
+	}
+	digits := s[1:]
+	for len(digits) < 3 {
+		digits += "0"
+	}
+	return atoiOrZero(digits[:3])
 }
 
 // tailLines 只留最后 n 行。

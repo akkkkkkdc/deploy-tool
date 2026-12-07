@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -293,5 +294,67 @@ func TestTailLines(t *testing.T) {
 	}
 	if got := strings.Count(out, "\n"); got != 200 {
 		t.Fatalf("换行数应为 200，实际 %d", got)
+	}
+}
+// TestParseLogEntries 时间戳要认出来，界面靠它按时间跳。
+func TestParseLogEntries(t *testing.T) {
+	text := strings.Join([]string{
+		"2026-12-07 10:00:01 ERROR 应用启动失败",
+		"java.lang.NullPointerException: 参数为空",
+		"\tat com.foo.Bar.run(Bar.java:42)",
+		"2026-12-07 10:00:02,123 INFO 重试一次",
+		"[2026-12-07T10:00:03.500Z] WARN 又是那种情况",
+		"10:00:04 DEBUG 只有时分秒",
+	}, "\n")
+
+	es := parseLogEntries(text)
+	if len(es) != 4 {
+		t.Fatalf("应该认出 4 个时间点，实际 %d：%v", len(es), es)
+	}
+
+	if es[0].Line != 0 || es[0].TS != "2026-12-07 10:00:01" {
+		t.Errorf("第一个时间点不对：%+v", es[0])
+	}
+	// 堆栈那几行不是时间戳，不该被算进去
+	if es[1].Line != 3 {
+		t.Errorf("第二个时间点应在第 3 行，实际 %d", es[1].Line)
+	}
+	if es[1].TS != "2026-12-07 10:00:02,123" {
+		t.Errorf("logback 的逗号毫秒不该被砍掉：%q", es[1].TS)
+	}
+	if es[2].TS != "2026-12-07T10:00:03.500" {
+		t.Errorf("ISO 时间不对：%q", es[2].TS)
+	}
+	if es[3].TS != "10:00:04" {
+		t.Errorf("只有时分秒的应该原样保留：%q", es[3].TS)
+	}
+
+	// 毫秒要对
+	if es[1].Ms%1000 != 123 {
+		t.Errorf("毫秒应为 123，实际 %d", es[1].Ms)
+	}
+	if es[2].Ms%1000 != 500 {
+		t.Errorf("毫秒应为 500，实际 %d", es[2].Ms)
+	}
+
+	// 只有时分秒的那条，日期要跟前面带日期的补齐
+	y, mo, d := time.UnixMilli(es[3].Ms).Date()
+	if y != 2026 || mo != time.December || d != 7 {
+		t.Errorf("日期应补成 2026-12-07，实际 %v", time.UnixMilli(es[3].Ms))
+	}
+
+	// 时间必须递增
+	for i := 1; i < len(es); i++ {
+		if es[i].Ms < es[i-1].Ms {
+			t.Errorf("时间应该递增：%v", es)
+		}
+	}
+}
+
+// TestParseLogEntriesNoTimestamp 没有时间戳的日志不该硬凑。
+func TestParseLogEntriesNoTimestamp(t *testing.T) {
+	text := "hello\nworld\nno timestamp here\n"
+	if es := parseLogEntries(text); len(es) != 0 {
+		t.Fatalf("不该认出时间点：%v", es)
 	}
 }
