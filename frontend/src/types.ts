@@ -192,6 +192,14 @@ export interface RemoteLogFile {
   modUnix: number
   /** 文件性质：error / success / debug / log。 */
   kind: 'error' | 'success' | 'debug' | 'log'
+  /**
+   * 是不是归档 / 历史文件。
+   *
+   * 归档 = 放在 bak/ 这类归档目录里，或者文件名带日期后缀
+   *（industry-error-2026-12-05.log 这种按天滚动的历史文件）。
+   * 界面默认不显示这些。
+   */
+  archived: boolean
 }
 
 /** 读到的远端日志内容。 */

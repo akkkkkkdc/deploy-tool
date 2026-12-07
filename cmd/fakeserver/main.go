@@ -91,6 +91,10 @@ func buildDemoTree(appDir string) error {
 			"2026-12-07 10:00:00 DEBUG 开始部署\n",
 		filepath.Join(appDir, "logs", "bak", "industry-error.log.20241201"):
 			"2024-12-01 09:00:00 ERROR 老的错误\n",
+		// 按天滚动的历史日志（名字带日期）—— 跟用户真实服务器上一样，
+		// 用来核对「默认只显示当前日志」这个行为。
+		filepath.Join(appDir, "logs", "industry-error-2026-12-05.log"):
+			"2026-12-05 10:00:01 ERROR 昨天的错误\n",
 		filepath.Join(appDir, "application.pid"): "12345\n",
 		filepath.Join(appDir, "deploy.txt"):        "部署记录\n",
 	}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { API, errText } from '../api'
 import type { AppItem, RemoteLogContent, RemoteLogFile, RemoteProcessStatus } from '../types'
 import { IconCopy, IconDownload, IconRefresh } from './Icon'
@@ -47,8 +47,11 @@ function fmtTime(unix: number): string {
  * 远端日志浏览器。
  *
  * 用户那边的结构是 <部署目录>/logs/industry-error.log、industry-success.log，
- * 下面还有一层 bak/。这里列出全部日志文件，点一下直接看尾部内容，
- * 也能整个下载到本地。
+ * 下面还有一层 bak/，logs/ 里还堆着一串按天滚动的历史文件。
+ *
+ * 左侧默认只列**当前正在写的那几份**（错误 / 成功 / 调试），
+ * 归档和历史折叠在一个「显示归档」开关后面 —— 出事时先看当前这份，
+ * 要翻旧账再点开。
  */
 export default function RemoteLogDialog({ app, onClose, notify }: Props) {
   const [files, setFiles] = useState<RemoteLogFile[]>([])
@@ -58,6 +61,8 @@ export default function RemoteLogDialog({ app, onClose, notify }: Props) {
   const [loading, setLoading] = useState(true)
   const [reading, setReading] = useState(false)
   const [error, setError] = useState('')
+  /** 是否显示归档 / 历史日志。默认不显示。 */
+  const [showArchive, setShowArchive] = useState(false)
 
   /** 列出文件 + 查进程状态。 */
   const load = useCallback(async () => {
@@ -84,10 +89,6 @@ export default function RemoteLogDialog({ app, onClose, notify }: Props) {
       })
       setFiles(sorted)
       setStatus(st)
-      setSelected((cur) => {
-        if (cur && sorted.some((f) => f.path === cur)) return cur
-        return sorted[0]?.path ?? ''
-      })
     } catch (e) {
       setError(errText(e))
     } finally {
@@ -98,6 +99,23 @@ export default function RemoteLogDialog({ app, onClose, notify }: Props) {
   useEffect(() => {
     void load()
   }, [load])
+
+  /** 归档 / 历史文件有几份。 */
+  const archiveCount = useMemo(() => files.filter((f) => f.archived).length, [files])
+
+  /** 默认只显示当前正在写的那几份。 */
+  const visible = useMemo(
+    () => (showArchive ? files : files.filter((f) => !f.archived)),
+    [files, showArchive],
+  )
+
+  // 选中的文件必须还在可见列表里 —— 收起归档时要把选中项挪到当前日志上。
+  useEffect(() => {
+    setSelected((cur) => {
+      if (cur && visible.some((f) => f.path === cur)) return cur
+      return visible[0]?.path ?? ''
+    })
+  }, [visible])
 
   // 选中文件 → 读内容
   useEffect(() => {
@@ -188,10 +206,34 @@ export default function RemoteLogDialog({ app, onClose, notify }: Props) {
           <br />
           扫的是部署目录本身，以及它下面的 logs/ 与 log/
         </div>
+      ) : visible.length === 0 ? (
+        <div className="log-empty" style={{ padding: '32px 0' }}>
+          只找到 {archiveCount} 个归档 / 历史日志，没有正在写的当前日志
+          <br />
+          <button
+            className="btn btn-ghost btn-sm"
+            style={{ marginTop: 10 }}
+            onClick={() => setShowArchive(true)}
+          >
+            显示归档
+          </button>
+        </div>
       ) : (
         <div className="remote-logs">
           <div className="remote-log-list">
-            {files.map((f) => {
+            <div className="remote-log-listhead">
+              <span className="muted small">当前日志</span>
+              {archiveCount > 0 && (
+                <button
+                  className={'btn btn-ghost btn-sm' + (showArchive ? ' active' : '')}
+                  onClick={() => setShowArchive((v) => !v)}
+                  title="bak/ 里的归档和按天滚动的历史日志"
+                >
+                  {showArchive ? '隐藏归档' : `显示归档 (${archiveCount})`}
+                </button>
+              )}
+            </div>
+            {visible.map((f) => {
               const k = KIND_LABEL[f.kind] ?? KIND_LABEL.log
               return (
                 <button

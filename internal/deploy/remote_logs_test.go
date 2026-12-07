@@ -189,3 +189,68 @@ func TestSortRemoteLogs(t *testing.T) {
 		t.Fatalf("时间相同要按名字排：%v", files)
 	}
 }
+
+// TestIsRotatedLog 按日期滚动的历史日志要认出来。
+//
+// 用户那边的 logs/ 里除了当前正在写的 industry-error.log，
+// 还堆着一串 industry-error-2026-12-05.log —— 那是历史，默认不列。
+func TestIsRotatedLog(t *testing.T) {
+	rotated := []string{
+		"industry-error-2026-12-05.log",  // 按天归档（logback 那套）
+		"industry-error-20261205.log",    // 同上，日期不带横杠
+		"industry-error.log.20241201",    // 归档时改名
+		"industry-error.log.2024-12-01",  // 归档时改名，日期带横杠
+		"industry-error.2026-12-05.log",  // 点号分隔
+	}
+	for _, name := range rotated {
+		if !isRotatedLog(name) {
+			t.Errorf("%q 是按天滚动的历史日志，应该认出来", name)
+		}
+	}
+
+	current := []string{
+		"industry-error.log",
+		"industry-success.log",
+		"industry-debug.log",
+		"app.log",
+		"logs.log",
+		"error.log",
+		"industry-error2.log",  // 结尾是数字，但不是日期
+		"app-2026.log",         // 四位年份不算日期
+		"app-123456.log",       // 六位数字不算日期
+		"app-20261345.log",     // 日期不合法
+	}
+	for _, name := range current {
+		if isRotatedLog(name) {
+			t.Errorf("%q 是当前日志，不该被当成历史", name)
+		}
+	}
+}
+
+// TestIsArchiveDir 归档目录要认出来。
+func TestIsArchiveDir(t *testing.T) {
+	for _, name := range []string{"bak", "BAK", "backup", "archive", "archives", "history", "old", "rotate"} {
+		if !isArchiveDir(name) {
+			t.Errorf("%q 是归档目录，应该认出来", name)
+		}
+	}
+	for _, name := range []string{"logs", "log", "app", "backup2", "bakery"} {
+		if isArchiveDir(name) {
+			t.Errorf("%q 不是归档目录，不该被认成归档", name)
+		}
+	}
+}
+
+// TestLooksLikeDate 日期判定。
+func TestLooksLikeDate(t *testing.T) {
+	for _, s := range []string{"2026-12-05", "20261205"} {
+		if !looksLikeDate(s) {
+			t.Errorf("%q 应该是日期", s)
+		}
+	}
+	for _, s := range []string{"2026-13-05", "2026-12-32", "2026-12", "26-12-05", "", "abc"} {
+		if looksLikeDate(s) {
+			t.Errorf("%q 不该被当成合法日期", s)
+		}
+	}
+}

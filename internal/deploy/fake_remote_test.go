@@ -80,8 +80,13 @@ func buildFakeTree(t *testing.T) (appDir string) {
 		"2026-12-07 10:00:03 INFO 部署成功\n")
 	mustWriteText(t, filepath.Join(appDir, "logs", "industry-debug.log"),
 		"2026-12-07 10:00:00 DEBUG 开始部署\n")
+	// 按天滚动的历史日志：名字带日期，是历史不是当前。
+	mustWriteText(t, filepath.Join(appDir, "logs", "industry-error-2026-12-05.log"),
+		"2026-12-05 10:00:01 ERROR 昨天的错误\n")
 	mustWriteText(t, filepath.Join(appDir, "logs", "bak", "industry-error.log.20241201"),
 		"2024-12-01 09:00:00 ERROR 老的错误\n")
+	mustWriteText(t, filepath.Join(appDir, "logs", "bak", "industry-error-2026-12-04.log"),
+		"2026-12-04 10:00:01 ERROR 前天的错误\n")
 	mustWriteText(t, filepath.Join(appDir, "application.pid"), "12345\n")
 	mustWriteText(t, filepath.Join(appDir, "deploy.txt"), "部署记录\n")
 	mustWriteText(t, filepath.Join(appDir, "industry.jar"), "假装是个 jar")
@@ -112,7 +117,9 @@ func TestListRemoteLogFilesAgainstFakeServer(t *testing.T) {
 		"logs/industry-error.log",
 		"logs/industry-success.log",
 		"logs/industry-debug.log",
+		"logs/industry-error-2026-12-05.log",
 		"logs/bak/industry-error.log.20241201",
+		"logs/bak/industry-error-2026-12-04.log",
 	}
 	for _, p := range want {
 		if _, ok := byPath[p]; !ok {
@@ -144,6 +151,28 @@ func TestListRemoteLogFilesAgainstFakeServer(t *testing.T) {
 			"java.lang.NullPointerException: 参数为空\n"+
 			"2026-12-07 10:00:02 ERROR 重试一次\n")) {
 		t.Errorf("文件大小不对：%d", sz)
+	}
+
+	// 当前正在写的那几份不该被标成归档。
+	for _, p := range []string{
+		"logs/industry-error.log",
+		"logs/industry-success.log",
+		"logs/industry-debug.log",
+	} {
+		if byPath[p].Archived {
+			t.Errorf("%q 是当前日志，不该标成归档", p)
+		}
+	}
+
+	// 历史（bak/ 里的、按天滚动的）要标成归档 —— 界面默认不列它们。
+	for _, p := range []string{
+		"logs/bak/industry-error.log.20241201",
+		"logs/bak/industry-error-2026-12-04.log",
+		"logs/industry-error-2026-12-05.log",
+	} {
+		if !byPath[p].Archived {
+			t.Errorf("%q 是历史日志，该标成归档", p)
+		}
 	}
 }
 

@@ -951,6 +951,27 @@ mark.hit {
   padding: 4px;
 }
 
+/* 列表顶部那行：左边写「当前日志」，右边是「显示归档」开关 */
+.remote-log-listhead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px 6px;
+  margin-bottom: 2px;
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+}
+
+.remote-log-listhead .btn.active {
+  color: var(--accent-text);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
 .remote-log-item {
   display: flex;
   flex-direction: column;

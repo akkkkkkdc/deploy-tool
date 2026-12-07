@@ -52,6 +52,12 @@ type RemoteLogFile struct {
 	ModUnix int64 `json:"modUnix"`
 	// Kind 文件性质：error / success / debug / log。
 	Kind string `json:"kind"`
+	// Archived 是不是归档 / 历史文件。
+	//
+	// 归档 = 放在 bak/ 这类归档目录里，或者文件名带日期后缀
+	//（industry-error-2026-12-05.log 这种按天滚动的历史文件）。
+	// 界面默认不显示这些 —— 用户要的是「当前正在写的那几份」。
+	Archived bool `json:"archived"`
 }
 
 // RemoteLogContent 读到的日志内容。
@@ -98,7 +104,7 @@ func ListRemoteLogFiles(conn *sshx.Conn, dir string) ([]RemoteLogFile, error) {
 	seen := map[string]bool{}
 	var out []RemoteLogFile
 
-	add := func(rel string, e sshx.RemoteEntry) {
+	add := func(rel string, e sshx.RemoteEntry, archived bool) {
 		if e.IsDir || !isLogFile(e.Name) {
 			return
 		}
@@ -107,11 +113,12 @@ func ListRemoteLogFiles(conn *sshx.Conn, dir string) ([]RemoteLogFile, error) {
 		}
 		seen[rel] = true
 		out = append(out, RemoteLogFile{
-			Path:    rel,
-			Name:    e.Name,
-			Size:    e.Size,
-			ModUnix: e.ModTime.Unix(),
-			Kind:    logKind(e.Name),
+			Path:     rel,
+			Name:     e.Name,
+			Size:     e.Size,
+			ModUnix:  e.ModTime.Unix(),
+			Kind:     logKind(e.Name),
+			Archived: archived || isRotatedLog(e.Name),
 		})
 	}
 
@@ -121,7 +128,7 @@ func ListRemoteLogFiles(conn *sshx.Conn, dir string) ([]RemoteLogFile, error) {
 		return nil, err
 	}
 	for _, e := range entries {
-		add(e.Name, e)
+		add(e.Name, e, false)
 	}
 
 	// logs/ 与 log/
@@ -133,19 +140,22 @@ func ListRemoteLogFiles(conn *sshx.Conn, dir string) ([]RemoteLogFile, error) {
 		}
 		for _, e := range entries {
 			if !e.IsDir {
-				add(sub+"/"+e.Name, e)
+				add(sub+"/"+e.Name, e, false)
 				continue
 			}
 			// 再往下一层（比如 logs/bak/）
 			if remoteLogMaxDepth < 2 {
 				continue
 			}
+			// bak/ 这类归档目录里的东西是历史 —— 标成归档，
+			// 界面默认不列（要看得手动打开「显示归档」）。
+			arch := isArchiveDir(e.Name)
 			sub2, err2 := conn.ListDir(sshx.JoinRemote(base, e.Name))
 			if err2 != nil {
 				continue
 			}
 			for _, e2 := range sub2 {
-				add(sub+"/"+e.Name+"/"+e2.Name, e2)
+				add(sub+"/"+e.Name+"/"+e2.Name, e2, arch)
 			}
 		}
 	}
@@ -173,6 +183,88 @@ func sortRemoteLogs(files []RemoteLogFile) {
 func isLogFile(name string) bool {
 	lower := strings.ToLower(name)
 	return strings.Contains(lower, ".log")
+}
+
+// remoteLogArchiveDirs 归档目录名（小写比较）。
+//
+// 用户那边的 logs/ 下面有个 bak/，里面堆的是按天滚动的历史日志。
+// 那些是历史，不是「当前正在写的那份」，默认不列。
+var remoteLogArchiveDirs = map[string]bool{
+	"bak": true, "backup": true, "backups": true,
+	"archive": true, "archives": true, "archived": true,
+	"history": true, "hist": true, "old": true,
+	"rotate": true, "rotated": true,
+}
+
+// isArchiveDir 这个子目录是不是归档目录。
+func isArchiveDir(name string) bool {
+	return remoteLogArchiveDirs[strings.ToLower(strings.TrimSpace(name))]
+}
+
+// isRotatedLog 这个文件名是不是「按日期滚动的历史日志」。
+//
+// 用户那边的 logs/ 里除了 industry-error.log（当前正在写的那个），
+// 还有一串 industry-error-2026-12-05.log、industry-error-2026-12-04.log ——
+// 按天归档下来的历史。那是历史，不是「当前」：
+//
+//	industry-error-2026-12-05.log   按天归档（logback 那套）
+//	industry-error-20261205.log     同上，日期不带横杠
+//	industry-error.log.20241201     归档时改名（把原名后面加日期）
+func isRotatedLog(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
+
+	// 形式一：日期在扩展名后面 —— industry-error.log.20241201
+	if i := strings.LastIndex(lower, ".log."); i > 0 {
+		if looksLikeDate(lower[i+len(".log."):]) {
+			return true
+		}
+	}
+
+	// 形式二：日期在扩展名前面 —— industry-error-2026-12-05.log
+	base := lower
+	if i := strings.LastIndex(base, "."); i > 0 {
+		base = base[:i]
+	}
+	if len(base) >= 10 && looksLikeDate(base[len(base)-10:]) {
+		return true // 2026-12-05
+	}
+	if len(base) >= 8 && looksLikeDate(base[len(base)-8:]) {
+		return true // 20261205
+	}
+	return false
+}
+
+// looksLikeDate 这段文本是不是日期（2026-12-05 或 20261205）。
+func looksLikeDate(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) == 8 && allDigits(s) {
+		s = s[:4] + "-" + s[4:6] + "-" + s[6:]
+	}
+	if len(s) != 10 || s[4] != '-' || s[7] != '-' {
+		return false
+	}
+	if !allDigits(s[:4]) || !allDigits(s[5:7]) || !allDigits(s[8:10]) {
+		return false
+	}
+	m, _ := strconv.Atoi(s[5:7])
+	d, _ := strconv.Atoi(s[8:10])
+	return m >= 1 && m <= 12 && d >= 1 && d <= 31
+}
+
+// allDigits 这段文本是不是全是数字。
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // logKind 从文件名判断日志性质：error / success / debug / log。
