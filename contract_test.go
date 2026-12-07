@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"deploytool/internal/deploy"
+	"deploytool/internal/gitx"
 	"deploytool/internal/store"
 )
 
@@ -113,6 +114,9 @@ func TestFrontendContract(t *testing.T) {
 		{"RemoteLogFile", deploy.RemoteLogFile{}},
 		{"RemoteLogContent", deploy.RemoteLogContent{}},
 		{"RemoteProcessStatus", deploy.RemoteProcessStatus{}},
+		{"BranchInfo", gitx.RepoInfo{}},
+		{"GitBranch", gitx.Branch{}},
+		{"BranchCheck", BranchCheck{}},
 		{"ImportSummary", ImportSummary{}},
 	}
 

@@ -82,6 +82,11 @@ type App struct {
 	ScriptArgs       string `json:"scriptArgs"`
 	MavenModule      string `json:"mavenModule"`
 	LocalProjectPath string `json:"localProjectPath"`
+	// Branch 打包时用的分支（留空 = 就地用当前目录）。
+	//
+	// 填的分支和当前分支不一样时，部署会先把该分支的**已提交内容**导出到
+	// 临时目录再打包 —— 不切分支、不 stash、不动用户的工作目录。
+	Branch string `json:"branch"`
 	// ServerPath 是**这个应用**在远端服务器上的部署目录（Jar 传到这里）。
 	// 旧模型把它放在服务器上，一台机器跑多个应用时表达不了，已下沉到应用。
 	ServerPath string `json:"serverPath"`
@@ -282,6 +287,7 @@ func (s *Store) migrate() error {
 			sh_path TEXT DEFAULT '',
 			maven_module TEXT DEFAULT '',
 			local_project_path TEXT DEFAULT '',
+			branch TEXT DEFAULT '',
 			script_args TEXT DEFAULT 'restart',
 			server_path TEXT DEFAULT '',
 			probe_enabled INTEGER DEFAULT 1,
@@ -341,6 +347,7 @@ func (s *Store) migrate() error {
 		{"apps", "script_args", "TEXT DEFAULT 'restart'"},
 		{"apps", "maven_module", "TEXT DEFAULT ''"},
 		{"apps", "local_project_path", "TEXT DEFAULT ''"},
+		{"apps", "branch", "TEXT DEFAULT ''"},
 		{"apps", "server_path", "TEXT DEFAULT ''"},
 		{"apps", "probe_enabled", "INTEGER DEFAULT 1"},
 		{"apps", "probe_url", "TEXT DEFAULT ''"},
@@ -706,6 +713,7 @@ func (s *Store) DeleteServer(id int) error {
 func (s *Store) ListApps() ([]App, error) {
 	rows, err := s.db.Query(`SELECT a.id, a.server_id, a.name, a.jar_name, a.sh_name,
 		COALESCE(a.sh_path,''), COALESCE(a.maven_module,''), COALESCE(a.local_project_path,''),
+		COALESCE(a.branch,''),
 		COALESCE(a.script_args,'restart'), COALESCE(a.server_path,''),
 		COALESCE(a.probe_enabled,1), COALESCE(a.probe_url,''), COALESCE(a.probe_log,''), COALESCE(a.probe_port,0),
 		COALESCE(a.probe_timeout_sec,0),
@@ -719,7 +727,8 @@ func (s *Store) ListApps() ([]App, error) {
 	for rows.Next() {
 		var v App
 		if err := rows.Scan(&v.ID, &v.ServerID, &v.Name, &v.JarName, &v.ShName,
-			&v.ShPath, &v.MavenModule, &v.LocalProjectPath, &v.ScriptArgs, &v.ServerPath,
+			&v.ShPath, &v.MavenModule, &v.LocalProjectPath, &v.Branch,
+			&v.ScriptArgs, &v.ServerPath,
 			&v.ProbeEnabled, &v.ProbeURL, &v.ProbeLog, &v.ProbePort, &v.ProbeTimeoutSec,
 			&v.ServerName, &v.IP, &v.Port, &v.Username); err != nil {
 			return nil, err
@@ -734,13 +743,15 @@ func (s *Store) GetApp(id int) (App, error) {
 	var v App
 	err := s.db.QueryRow(`SELECT a.id, a.server_id, a.name, a.jar_name, a.sh_name,
 		COALESCE(a.sh_path,''), COALESCE(a.maven_module,''), COALESCE(a.local_project_path,''),
+		COALESCE(a.branch,''),
 		COALESCE(a.script_args,'restart'), COALESCE(a.server_path,''),
 		COALESCE(a.probe_enabled,1), COALESCE(a.probe_url,''), COALESCE(a.probe_log,''), COALESCE(a.probe_port,0),
 		COALESCE(a.probe_timeout_sec,0),
 		s.name, s.ip, s.port, s.username
 		FROM apps a JOIN servers s ON a.server_id = s.id WHERE a.id=?`, id).
 		Scan(&v.ID, &v.ServerID, &v.Name, &v.JarName, &v.ShName,
-			&v.ShPath, &v.MavenModule, &v.LocalProjectPath, &v.ScriptArgs, &v.ServerPath,
+			&v.ShPath, &v.MavenModule, &v.LocalProjectPath, &v.Branch,
+			&v.ScriptArgs, &v.ServerPath,
 			&v.ProbeEnabled, &v.ProbeURL, &v.ProbeLog, &v.ProbePort, &v.ProbeTimeoutSec,
 			&v.ServerName, &v.IP, &v.Port, &v.Username)
 	return v, err
@@ -748,7 +759,7 @@ func (s *Store) GetApp(id int) (App, error) {
 
 // SaveApp 新增或更新应用。
 func (s *Store) SaveApp(a App) (int, error) {
-	args := []string{a.ShPath, a.ScriptArgs, a.MavenModule, a.LocalProjectPath, a.ServerPath}
+	args := []string{a.ShPath, a.ScriptArgs, a.MavenModule, a.LocalProjectPath, a.ServerPath, a.Branch}
 	if a.ScriptArgs == "" {
 		args[1] = "restart"
 	}
@@ -759,15 +770,15 @@ func (s *Store) SaveApp(a App) (int, error) {
 	if a.ID > 0 {
 		_, err := s.db.Exec(`UPDATE apps SET server_id=?, name=?, jar_name=?, sh_name=?,
 			sh_path=?, script_args=?, maven_module=?, local_project_path=?, server_path=?,
-			probe_enabled=?, probe_url=?, probe_log=?, probe_port=?, probe_timeout_sec=? WHERE id=?`,
+			branch=?, probe_enabled=?, probe_url=?, probe_log=?, probe_port=?, probe_timeout_sec=? WHERE id=?`,
 			a.ServerID, a.Name, a.JarName, a.ShName,
-			args[0], args[1], args[2], args[3], args[4],
+			args[0], args[1], args[2], args[3], args[4], args[5],
 			probe, a.ProbeURL, a.ProbeLog, a.ProbePort, a.ProbeTimeoutSec, a.ID)
 		return a.ID, err
 	}
-	res, err := s.db.Exec(`INSERT INTO apps (server_id, name, jar_name, sh_name, sh_path, script_args, maven_module, local_project_path, server_path, probe_enabled, probe_url, probe_log, probe_port, probe_timeout_sec)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		a.ServerID, a.Name, a.JarName, a.ShName, args[0], args[1], args[2], args[3], args[4],
+	res, err := s.db.Exec(`INSERT INTO apps (server_id, name, jar_name, sh_name, sh_path, script_args, maven_module, local_project_path, server_path, branch, probe_enabled, probe_url, probe_log, probe_port, probe_timeout_sec)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.ServerID, a.Name, a.JarName, a.ShName, args[0], args[1], args[2], args[3], args[4], args[5],
 		probe, a.ProbeURL, a.ProbeLog, a.ProbePort, a.ProbeTimeoutSec)
 	if err != nil {
 		return 0, err

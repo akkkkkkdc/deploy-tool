@@ -1,7 +1,7 @@
-﻿import { useEffect, useState } from 'react'
+﻿import { useEffect, useRef, useState } from 'react'
 import { API, errText } from '../api'
-import type { AppItem, Server } from '../types'
-import { IconCheck, IconFolder } from './Icon'
+import type { AppItem, BranchInfo, Server } from '../types'
+import { IconCheck, IconFolder, IconRefresh } from './Icon'
 import Modal from './Modal'
 
 interface Props {
@@ -21,6 +21,9 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
   const [scriptArgs, setScriptArgs] = useState(app?.scriptArgs ?? 'restart')
   const [mavenModule, setMavenModule] = useState(app?.mavenModule ?? '')
   const [localPath, setLocalPath] = useState(app?.localProjectPath ?? '')
+  const [branch, setBranch] = useState(app?.branch ?? '')
+  const [branchInfo, setBranchInfo] = useState<BranchInfo | null>(null)
+  const [branchBusy, setBranchBusy] = useState(false)
   const [serverPath, setServerPath] = useState(app?.serverPath ?? '')
   const [probeEnabled, setProbeEnabled] = useState(app?.probeEnabled ?? true)
   const [probePort, setProbePort] = useState(app?.probePort ? String(app.probePort) : '')
@@ -41,6 +44,72 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
     const s = servers.find((x) => x.id === serverId)
     if (s?.serverPath) setServerPath(s.serverPath)
   }, [editing, serverId, servers, serverPath])
+
+  // ── 分支 ────────────────────────────────────────────────────────────────────
+  //
+  // 目录改了才重读分支（防抖 400ms —— 别每敲一个字就开一个 git 进程）。
+  // branchReload 是「刷新分支」按钮用的：点一下就重读一次。
+  const [branchReload, setBranchReload] = useState(0)
+  // manualPath 记着用户手动选分支时对应的目录 —— 换个目录就不算了。
+  const manualPath = useRef('')
+  const savedPath = app?.localProjectPath ?? ''
+
+  useEffect(() => {
+    const p = localPath.trim()
+    if (!p) {
+      setBranchInfo(null)
+      setBranch('')
+      return
+    }
+    let cancelled = false
+    const timer = setTimeout(() => {
+      setBranchBusy(true)
+      API.listBranches(p)
+        .then((info) => {
+          if (cancelled) return
+          setBranchInfo(info)
+          setBranch((prev) => {
+            const names = (info.branches ?? []).map((b) => b.name)
+            // 用户在这个目录里手动选过、而且分支还在 —— 尊重用户的选择
+            if (manualPath.current === p && names.includes(prev)) return prev
+            // 这个应用本来配了分支、目录也没换 —— 沿用原来的
+            const saved = app?.branch ?? ''
+            if (!manualPath.current && saved && names.includes(saved) && p === savedPath) {
+              return saved
+            }
+            // 其余情况都回到当前分支；当前分支不在列表里（游离 HEAD、
+            // 分支刚被删了）就退到列表第一项 —— 下拉里选不中的值等于没选。
+            if (names.includes(info.current)) return info.current
+            return names[0] ?? ''
+          })
+        })
+        .catch(() => {
+          if (!cancelled) setBranchInfo(null)
+        })
+        .finally(() => {
+          if (!cancelled) setBranchBusy(false)
+        })
+    }, 400)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [localPath, branchReload, app?.branch, savedPath])
+
+  const branchHint = (() => {
+    if (!branchInfo?.isRepo) return ''
+    const list = branchInfo.branches ?? []
+    if (!list.length) {
+      return '这个仓库还没有任何提交，没法按分支打包 —— 将直接使用当前目录内容。'
+    }
+    if (!branch) {
+      return '不指定分支：就在当前工作目录里打包（包含你本地的未提交改动）。'
+    }
+    if (branch === branchInfo.current) {
+      return '当前就在这个分支上：就在你的工作目录里打包（含你本地的未提交改动）。'
+    }
+    return `先把「${branch}」的已提交内容导出到临时目录再打包 —— 你的工作目录（${branchInfo.current} 分支、未提交改动）完全不受影响。`
+  })()
 
   const browse = async () => {
     try {
@@ -69,6 +138,7 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
         scriptArgs: scriptArgs.trim() || 'restart',
         mavenModule: mavenModule.trim(),
         localProjectPath: localPath.trim(),
+        branch: branch.trim(),
         serverName: '',
         ip: '',
         port: 22,
@@ -226,6 +296,57 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
             </div>
             <span className="hint">部署前会在这个目录下执行 mvn clean package。</span>
           </div>
+
+          {localPath.trim() && branchInfo?.isRepo && (
+            <div className="field span-2">
+              <label htmlFor="app-branch">部署分支</label>
+              <div className="input-with-btn">
+                <select
+                  id="app-branch"
+                  className="select"
+                  value={branch}
+                  disabled={branchBusy || !(branchInfo.branches ?? []).length}
+                  onChange={(e) => {
+                    manualPath.current = localPath.trim()
+                    setBranch(e.target.value)
+                  }}
+                >
+                  {(branchInfo.branches ?? []).map((b) => (
+                    <option key={b.name} value={b.name}>
+                      {b.name}
+                      {b.current ? '（当前分支）' : ''}
+                      {b.remote ? '（远程）' : ''}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  className="btn"
+                  onClick={() => setBranchReload((k) => k + 1)}
+                  title="刷新分支列表"
+                  disabled={branchBusy}
+                >
+                  <IconRefresh size={14} />
+                </button>
+              </div>
+              <span className="hint">{branchHint}</span>
+            </div>
+          )}
+
+          {localPath.trim() && branchInfo && !branchInfo.isRepo && (
+            <div className="field span-2">
+              <label htmlFor="app-branch-none">部署分支</label>
+              <input
+                id="app-branch-none"
+                className="input"
+                value="不可选"
+                disabled
+                readOnly
+              />
+              <span className="hint">
+                {branchInfo.message || '该目录不是 Git 仓库，将直接使用当前目录内容打包。'}
+              </span>
+            </div>
+          )}
 
           <div className="field span-2">
             <label htmlFor="app-module">Maven 模块（可选）</label>

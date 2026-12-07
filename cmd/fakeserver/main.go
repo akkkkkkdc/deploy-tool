@@ -36,6 +36,8 @@ const (
 func main() {
 	root := flag.String("root", "", "demo 目录（默认用临时目录）")
 	seed := flag.String("seed", "", "要写入演示配置的 APPDATA 目录（可选）")
+	proj := flag.String("proj", "", "演示应用的「本地项目路径」（可选，用来核对分支选择）")
+	branch := flag.String("branch", "", "演示应用已保存的分支（可选）")
 	flag.Parse()
 
 	base := *root
@@ -61,7 +63,7 @@ func main() {
 	defer srv.Close()
 
 	if *seed != "" {
-		if err := seedDemo(*seed, srv.Port(), appDir); err != nil {
+		if err := seedDemo(*seed, srv.Port(), appDir, *proj, *branch); err != nil {
 			fmt.Fprintln(os.Stderr, "写演示配置失败:", err)
 			os.Exit(1)
 		}
@@ -124,7 +126,7 @@ func longLog(n int) string {
 }
 
 // seedDemo 在指定的 APPDATA 下建演示配置。
-func seedDemo(appdata string, port int, appDir string) error {
+func seedDemo(appdata string, port int, appDir, proj, branch string) error {
 	// store.DataDir 读的是进程的环境变量，这里直接改。
 	if err := os.Setenv("APPDATA", appdata); err != nil {
 		return err
@@ -145,6 +147,7 @@ func seedDemo(appdata string, port int, appDir string) error {
 	_, err = st.SaveApp(store.App{
 		ServerID: srvID, Name: "行业应用", JarName: "industry.jar", ShName: "start.sh",
 		ServerPath: appDir, ProbeEnabled: true, ProbePort: 8080,
+		LocalProjectPath: proj, Branch: branch,
 	})
 	return err
 }

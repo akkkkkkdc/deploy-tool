@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"deploytool/internal/deploy"
+	"deploytool/internal/gitx"
 	"deploytool/internal/proc"
 	"deploytool/internal/sshx"
 	"deploytool/internal/store"
@@ -209,6 +210,70 @@ func (a *App) SaveApp(ap store.App) (int, error) {
 		return 0, fmt.Errorf("服务端口必须是 1-65535 之间的数字")
 	}
 	return st.SaveApp(ap)
+}
+
+// ListBranches 读本地项目目录的 Git 分支情况，给「新增/编辑应用」弹窗用。
+//
+// 不返回 error：不是仓库 / 没装 git 都不是错误，只是"选不了分支"，
+// 那种情况退回到老行为（直接用当前目录打包）就行，不该拦着用户部署。
+// 原因写在返回值的 Message 里，界面直接显示。
+func (a *App) ListBranches(projectPath string) gitx.RepoInfo {
+	return gitx.Inspect(projectPath)
+}
+
+// BranchCheck 部署前的分支核对结果。
+type BranchCheck struct {
+	// Selected 应用配置里指定的部署分支（没配就是空串）。
+	Selected string `json:"selected"`
+	// Current 本地当前在哪个分支上（读不到就是空串）。
+	Current string `json:"current"`
+	// Differs 两个分支不一致 —— 也就是"这次打的不是本地正在改的那个分支"。
+	Differs bool `json:"differs"`
+	// Message 说给用户听的话，界面直接显示。
+	Message string `json:"message"`
+}
+
+// DeployBranchCheck 核对「这次要打的分支」和「本地当前分支」一不一样。
+//
+// 不一致时界面要弹二次确认 —— 用户很容易忘了自己配的是哪个分支，
+// 打错分支上线是很疼的事。一致时不弹窗，不给老用户添麻烦。
+func (a *App) DeployBranchCheck(appID int) (BranchCheck, error) {
+	st, err := a.requireStore()
+	if err != nil {
+		return BranchCheck{}, err
+	}
+	ap, err := st.GetApp(appID)
+	if err != nil {
+		return BranchCheck{}, err
+	}
+	return branchCheckFor(ap.LocalProjectPath, ap.Branch), nil
+}
+
+// branchCheckFor 核对分支 —— 不碰数据库，单独拎出来方便单测。
+func branchCheckFor(projectPath, selected string) BranchCheck {
+	selected = strings.TrimSpace(selected)
+	ch := BranchCheck{Selected: selected}
+	if selected == "" {
+		// 没指定分支 —— 没什么可核对的，直接发。
+		ch.Message = "未指定部署分支，将直接用当前工作目录打包。"
+		return ch
+	}
+	cur, err := gitx.CurrentBranch(strings.TrimSpace(projectPath))
+	if err != nil {
+		// 读不到本地分支（非 git 仓库 / 没装 git）—— 不拦人。
+		ch.Message = "读不到本地当前分支（" + err.Error() + "），将按「" + selected + "」分支打包。"
+		return ch
+	}
+	ch.Current = cur
+	if cur == selected {
+		ch.Message = "本地就在「" + selected + "」分支上，将直接用当前工作目录打包。"
+		return ch
+	}
+	ch.Differs = true
+	ch.Message = "本次要部署的是「" + selected + "」分支，本地当前在「" + cur + "」分支。\n\n" +
+		"打包用的是「" + selected + "」分支已提交的内容；你本地的工作目录（" + cur +
+		" 分支、未提交改动）完全不受影响。\n\n确定要部署吗？"
+	return ch
 }
 
 // SetAppProbe 开关某个应用的启动探活。

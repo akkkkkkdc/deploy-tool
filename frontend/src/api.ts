@@ -1,5 +1,7 @@
 import type {
   AppItem,
+  BranchCheck,
+  BranchInfo,
   DeployMode,
   Group,
   HistoryPage,
@@ -60,6 +62,22 @@ export const API = {
   moveApp: (appId: number, serverId: number) =>
     backend().MoveApp(appId, serverId) as Promise<void>,
   copyApp: (id: number) => backend().CopyApp(id) as Promise<AppItem>,
+
+  /**
+   * 本地项目目录的 git 情况（分支列表）。
+   *
+   * 不是仓库 / 没装 git 都不会报错 —— 返回的 isRepo 为 false，message 里说明原因。
+   */
+  listBranches: (projectPath: string) =>
+    backend().ListBranches(projectPath) as Promise<BranchInfo>,
+
+  /**
+   * 部署前的分支核对：这次要打的分支和本地当前分支一不一样。
+   *
+   * 不一样时界面要弹二次确认 —— 打错分支上线是很疼的事。
+   */
+  deployBranchCheck: (appId: number) =>
+    backend().DeployBranchCheck(appId) as Promise<BranchCheck>,
 
   listGroups: () => backend().ListGroups() as Promise<Group[]>,
   createGroup: (name: string) => backend().CreateGroup(name) as Promise<number>,

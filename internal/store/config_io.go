@@ -56,6 +56,8 @@ type ConfigApp struct {
 	ScriptArgs       string `json:"scriptArgs"`
 	MavenModule      string `json:"mavenModule"`
 	LocalProjectPath string `json:"localProjectPath"`
+	// Branch 打包时用的分支（留空 = 就地用当前目录）。
+	Branch string `json:"branch"`
 	// ServerPath 这个应用在远端的部署目录。
 	ServerPath string `json:"serverPath"`
 	// ProbeEnabled 部署后是否做启动探活。
@@ -193,6 +195,7 @@ func (s *Store) ExportConfig() (Config, error) {
 			ScriptArgs:       a.ScriptArgs,
 			MavenModule:      a.MavenModule,
 			LocalProjectPath: a.LocalProjectPath,
+			Branch:           a.Branch,
 			ServerPath:       a.ServerPath,
 			ProbeEnabled:     a.ProbeEnabled,
 			ProbeURL:         a.ProbeURL,
@@ -358,11 +361,11 @@ func (s *Store) ImportConfig(c Config) (ImportResult, error) {
 		err := tx.QueryRow(`SELECT id FROM apps WHERE server_id=? AND name=?`, serverID, ca.Name).Scan(&existingID)
 		if err == nil {
 			if _, err := tx.Exec(`UPDATE apps SET jar_name=?, sh_name=?, sh_path=?, script_args=?,
-				maven_module=?, local_project_path=?, server_path=?, probe_enabled=?,
+				maven_module=?, local_project_path=?, server_path=?, branch=?, probe_enabled=?,
 				probe_url=?, probe_log=?, probe_port=?, probe_timeout_sec=? WHERE id=?`,
 				ca.JarName, ca.ShName, ca.ShPath, scriptArgs, ca.MavenModule, ca.LocalProjectPath,
-				ca.ServerPath, probe, ca.ProbeURL, ca.ProbeLog, ca.ProbePort, ca.ProbeTimeoutSec,
-				existingID); err != nil {
+				ca.ServerPath, ca.Branch, probe, ca.ProbeURL, ca.ProbeLog, ca.ProbePort,
+				ca.ProbeTimeoutSec, existingID); err != nil {
 				return res, err
 			}
 			res.AppsUpdated++
@@ -373,12 +376,12 @@ func (s *Store) ImportConfig(c Config) (ImportResult, error) {
 		}
 
 		if _, err := tx.Exec(`INSERT INTO apps (server_id, name, jar_name, sh_name, sh_path, script_args,
-			maven_module, local_project_path, server_path, probe_enabled, probe_url, probe_log,
+			maven_module, local_project_path, server_path, branch, probe_enabled, probe_url, probe_log,
 			probe_port, probe_timeout_sec)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			serverID, ca.Name, ca.JarName, ca.ShName, ca.ShPath, scriptArgs, ca.MavenModule,
-			ca.LocalProjectPath, ca.ServerPath, probe, ca.ProbeURL, ca.ProbeLog, ca.ProbePort,
-			ca.ProbeTimeoutSec); err != nil {
+			ca.LocalProjectPath, ca.ServerPath, ca.Branch, probe, ca.ProbeURL, ca.ProbeLog,
+			ca.ProbePort, ca.ProbeTimeoutSec); err != nil {
 			return res, err
 		}
 		res.AppsAdded++

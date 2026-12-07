@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"deploytool/internal/gitx"
 	"deploytool/internal/proc"
 	"deploytool/internal/sshx"
 	"deploytool/internal/store"
@@ -232,6 +233,12 @@ func Run(ctx context.Context, opt Options) Result {
 	// Maven 打包可能跑好几分钟，这期间 SSH 通道完全空闲，
 	// 防火墙 / NAT 普遍 60 秒空闲就掐连接 —— 先连上再干等，
 	// 除了白占一条连接，还会在「准备上传」时莫名其妙报错。
+	// buildPath 是 Maven 实际打包的目录，也是打完 jar 后去哪儿找 jar 的地方。
+	//
+	// 默认就是用户填的本地项目路径；只有「选了别的分支」时才会变成
+	// 导出到临时目录的那个分支副本（见 resolveBuildDir）。
+	buildPath := projectPath
+
 	if needsBuild {
 		if err := ctx.Err(); err != nil {
 			return cancelled(log, progress, curPhase)
@@ -239,11 +246,20 @@ func Run(ctx context.Context, opt Options) Result {
 		progress(12, PhaseMaven)
 		logf("info", "[%d/%d] Maven 打包中（%s）…", next(), totalSteps, mavenModeDesc(opt.Settings))
 
+		// 分支不是当前分支时，打包在「导出出来的那个分支副本」里跑 ——
+		// 用户的工作目录一点没动。详见 resolveBuildDir。
+		bp, cleanup, err := resolveBuildDir(app, projectPath, logf)
+		if err != nil {
+			return fail(log, progress, curPhase, "%s", err.Error())
+		}
+		defer cleanup()
+		buildPath = bp
+
 		cmd, err := buildMavenCmd(ctx, opt.Settings, app.MavenModule)
 		if err != nil {
 			return fail(log, progress, curPhase, "%s", err.Error())
 		}
-		cmd.Dir = projectPath
+		cmd.Dir = buildPath
 		cmd.Env = mavenEnv(os.Environ(), opt.Settings.JDKHome)
 
 		stdout, err := cmd.StdoutPipe()
@@ -283,7 +299,10 @@ func Run(ctx context.Context, opt Options) Result {
 	jarBase := filepath.Base(strings.TrimSpace(app.JarName))
 	if needsLocalJar {
 		progress(32, PhaseFindJar)
-		p, err := findJar(projectPath, app.JarName)
+		// 打包时 jar 落在「实际打包的那个目录」里 —— 跨分支打包时那是临时导出的
+		// 分支副本，不是用户的工作目录。只上传不打包（upload 模式）时没有分支副本，
+		// buildPath 就是项目路径本身。
+		p, err := findJar(buildPath, app.JarName)
 		if err != nil {
 			return fail(log, progress, curPhase, "%s", err.Error())
 		}
@@ -687,6 +706,51 @@ func mavenEnv(base []string, jdkHome string) []string {
 	sep := string(os.PathListSeparator)
 	out = append(out, "PATH="+filepath.Join(jdkHome, "bin")+sep+os.Getenv("PATH"))
 	return out
+}
+
+// ─── 分支打包 ────────────────────────────────────────────────────────────────
+
+// resolveBuildDir 决定 Maven 在哪个目录里跑，返回该目录与清理函数。
+//
+// 应用可以指定一个分支。指定分支和当前分支**不一样**时，把该分支的已提交内容
+// 导出到临时目录，在那儿跑 Maven —— 用户的工作目录一点没动：
+// 不切分支、不 stash、不碰 .git，正在改的东西原样保留。
+//
+// 这正是用户问的那个场景：「本地在 B 分支改东西，程序里选了 A 分支，
+// 能不能打出 A 分支的 jar？」—— 能，而且不用先把本地切过去。
+//
+// 几种情况都退回就地打包（老行为），绝不拦着用户部署：
+//   - 没指定分支；
+//   - 指定的分支就是当前分支（就地打包，包含你本地的未提交改动）；
+//   - 这个目录不是 Git 仓库 / 本机没装 git。
+func resolveBuildDir(app store.App, projectPath string, logf func(level, format string, a ...any)) (string, func(), error) {
+	noop := func() {}
+	branch := strings.TrimSpace(app.Branch)
+	if branch == "" {
+		return projectPath, noop, nil
+	}
+	cur, err := gitx.CurrentBranch(projectPath)
+	if err != nil {
+		// 不是仓库 / 没装 git —— 选不了分支而已，不该拦人。
+		logf("warn", "读不到分支信息（%v），改用当前目录内容打包", err)
+		return projectPath, noop, nil
+	}
+	if cur == branch {
+		return projectPath, noop, nil
+	}
+
+	logf("info", "本地工作目录在分支 %s，本次按分支 %s 的已提交内容打包（你的工作目录不受影响）", cur, branch)
+	dir, cleanup, err := gitx.ExportBranch(projectPath, branch)
+	if err != nil {
+		return "", noop, err
+	}
+	// 临时目录删不掉（部署中途取消、maven 的 java 子进程还占着文件）时
+	// 说一声 —— 不然 %TEMP% 里会越积越多。
+	return dir, func() {
+		if err := cleanup(); err != nil {
+			logf("warn", "临时目录没删干净（%v）：%s", err, dir)
+		}
+	}, nil
 }
 
 // ─── Jar 定位 ────────────────────────────────────────────────────────────────

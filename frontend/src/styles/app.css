@@ -1681,6 +1681,12 @@ mark.hit {
   min-width: 0;
 }
 
+/* 下拉框放在「输入框 + 按钮」这一格里时，宽度跟着走，别撑满整行。 */
+.input-with-btn .select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1707,6 +1713,11 @@ mark.hit {
 .notice svg {
   flex: 0 0 auto;
   margin-top: 1px;
+}
+
+/* 提示条里的正文保留换行 —— 分支确认那种多段说明靠 \n 分段。 */
+.notice > span {
+  white-space: pre-line;
 }
 
 .notice-info {

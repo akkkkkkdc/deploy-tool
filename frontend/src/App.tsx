@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { API, errText, onEvent } from './api'
 import type {
   AppItem,
+  BranchCheck,
   DeployFailure,
   DeployMode,
   DialogState,
@@ -117,6 +118,8 @@ export default function App() {
   // Ctrl+F 通知控制台把焦点放到日志搜索框（每按一次 +1）。
   const [logSearchSignal, setLogSearchSignal] = useState(0)
   const logSeq = useRef(0)
+  // 分支核对进行中 —— 防止连点部署时弹两个确认框。
+  const branchCheckBusy = useRef(false)
   // 上一次部署的目标与失败原因 —— 「重试」按钮要用。
   // 放在 ref 里是因为 deploy:done 的回调是闭包，拿不到最新的 state。
   const deployTargetRef = useRef<{ appId: number; appName: string; mode: DeployMode } | null>(null)
@@ -448,7 +451,10 @@ export default function App() {
     }
   }
 
-  const doDeploy = async (a: AppItem, mode: DeployMode = 'full', rollbackVersion = '') => {
+  /**
+   * 真正开始部署（不管有没有经过分支确认弹窗）。
+   */
+  const runDeploy = async (a: AppItem, mode: DeployMode, rollbackVersion: string) => {
     setLogs([])
     setPct(0)
     setDeployMode(mode)
@@ -464,6 +470,47 @@ export default function App() {
         { id: logSeq.current++, level: 'err', text: errText(e), ts: now() },
       ])
     }
+  }
+
+  /**
+   * 部署入口。
+   *
+   * 只有「完整部署」（要重新打包）才需要核对分支：配置里选了别的分支、
+   * 而本地正在另一个分支上时，弹一次二次确认 —— 打错分支上线是很疼的事，
+   * 而用户很容易忘了自己配的是哪个分支。
+   *
+   * 分支一致时不弹窗，不给老用户添麻烦。
+   * 只上传 / 只重启 / 回滚都不打包，用不到分支，不核对。
+   */
+  const doDeploy = async (a: AppItem, mode: DeployMode = 'full', rollbackVersion = '') => {
+    if (mode === 'full') {
+      // 核对分支要跑一次 git（几十毫秒）。这段时间按钮还是可点的，
+      // 连点两下会弹两个确认框 —— 用一个标志挡住。
+      if (branchCheckBusy.current) return
+      branchCheckBusy.current = true
+      let chk: BranchCheck | null = null
+      try {
+        chk = await API.deployBranchCheck(a.id)
+      } catch {
+        // 核对不了就照常部署 —— 核对是提醒，不是拦路石。
+        chk = null
+      } finally {
+        branchCheckBusy.current = false
+      }
+      if (chk?.differs) {
+        setDialog({
+          type: 'confirm',
+          title: '确认部署分支',
+          message: chk.message,
+          confirmText: '仍然部署',
+          onConfirm: () => {
+            void runDeploy(a, mode, rollbackVersion)
+          },
+        })
+        return
+      }
+    }
+    await runDeploy(a, mode, rollbackVersion)
   }
 
   /**

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 
+	"deploytool/internal/gitx"
 	"deploytool/internal/sshx"
 	"deploytool/internal/store"
 )
@@ -143,9 +144,29 @@ func Preflight(app store.App, s store.Settings, auth sshx.Auth, mode Mode) Prefl
 		}
 	}
 
+	// 分支：选了就说明一下打的是哪个分支的内容 —— 用户最容易搞混的就是
+	// 「本地在 B 分支，配置里选的是 A 分支」。
+	//
+	// 放在 needsBuild 之后：只上传不打包时根本不涉及分支
+	//（传的是工作目录里现成的 jar），这时候提分支是误导。
 	if !needsBuild {
 		// 只上传不打包 —— 本地工程目录有了就够，JDK / Maven 用不上。
 		return res
+	}
+
+	if branch := strings.TrimSpace(app.Branch); branch != "" && proj != "" {
+		cur, err := gitx.CurrentBranch(proj)
+		switch {
+		case err != nil:
+			add(LevelWarn, "读不到分支信息，将直接用当前目录内容打包", "："+err.Error(),
+				"确认这个目录是不是 Git 仓库、机器上有没有装 Git；装不了的话可以先把「部署分支」清空")
+		case cur == branch:
+			add(LevelInfo, "部署分支就是当前分支", "："+branch,
+				"就在你的工作目录里打包（含你本地的未提交改动）")
+		default:
+			add(LevelInfo, "将按另一个分支的已提交内容打包", "："+branch+"（当前分支 "+cur+"）",
+				"你的工作目录不受影响 —— 正在改的东西原样保留，导出的是该分支已提交的内容")
+		}
 	}
 
 	// ── 3. JDK ───────────────────────────────────────────────────────────

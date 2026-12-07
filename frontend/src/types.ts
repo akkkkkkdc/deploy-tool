@@ -63,6 +63,13 @@ export interface AppItem {
   scriptArgs: string
   mavenModule: string
   localProjectPath: string
+  /**
+   * 打包时用的分支（留空 = 就地用当前目录）。
+   *
+   * 填的分支和当前分支不一样时，部署会先把该分支的已提交内容导出到临时目录
+   * 再打包 —— 不切分支、不 stash、不动用户的工作目录。
+   */
+  branch: string
   serverName: string
   ip: string
   port: number
@@ -78,6 +85,42 @@ export interface AppItem {
   probePort: number
   /** 探活的时间预算（秒）。0 = 用默认的 180 秒。 */
   probeTimeoutSec: number
+}
+
+/** git 仓库里的一个分支。 */
+export interface GitBranch {
+  /** 分支名。远程分支是 origin/main 这种形式。 */
+  name: string
+  /** 当前工作目录就在这个分支上。 */
+  current: boolean
+  /** 是远程分支（本地只缓存了它的引用，没有检出）。 */
+  remote: boolean
+}
+
+/** 本地项目目录的 git 情况。 */
+export interface BranchInfo {
+  /** 这个目录在一个 git 仓库里。 */
+  isRepo: boolean
+  /** 仓库根目录（不是仓库时为空）。 */
+  root: string
+  /** 当前分支（不是仓库时为空）。 */
+  current: string
+  /** 可选的分支列表。 */
+  branches: GitBranch[]
+  /** 不能选分支时的说明（界面直接显示）。 */
+  message: string
+}
+
+/** 部署前的分支核对结果。 */
+export interface BranchCheck {
+  /** 应用配置里指定的部署分支（没配就是空串）。 */
+  selected: string
+  /** 本地当前在哪个分支上（读不到就是空串）。 */
+  current: string
+  /** 两个分支不一致 —— 要弹二次确认。 */
+  differs: boolean
+  /** 说给用户听的话，界面直接显示。 */
+  message: string
 }
 
 export interface Settings {
