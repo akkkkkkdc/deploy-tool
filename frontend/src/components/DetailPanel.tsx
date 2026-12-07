@@ -1,6 +1,14 @@
 import { useState } from 'react'
 import { API, errText } from '../api'
-import type { AppItem, RemoteProcessStatus, Selection, Server, Settings } from '../types'
+import type {
+  AppItem,
+  PortCheck,
+  RemoteFacts,
+  RemoteProcessStatus,
+  Selection,
+  Server,
+  Settings,
+} from '../types'
 import {
   IconChevron,
   IconFolderOpen,
@@ -121,6 +129,147 @@ function ProcessRow({ app }: { app: AppItem }) {
             <IconRefresh size={13} />
           </button>
         </span>
+      </dd>
+    </>
+  )
+}
+
+/**
+ * 「远端实况」状态行。
+ *
+ * 一次 SSH 往返拿回 CPU / 内存 / 磁盘 / Java 版本。
+ *
+ * 为什么值得单独一行：部署失败最常见的两条原因是「磁盘满了」和
+ * 「端口被别人占了」，而这两个在部署**之前**就能看出来。
+ * Spug 的监控中心、FinalShell 的服务器面板都有这一块。
+ *
+ * 手动点一下查一次 —— 不轮询（跟「线上进程」一个规矩）。
+ */
+function FactsRow({ app }: { app: AppItem }) {
+  const [st, setSt] = useState<RemoteFacts | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+
+  const check = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      setSt(await API.remoteFacts(app.id))
+    } catch (e) {
+      setErr(errText(e))
+      setSt(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const notes = st?.notes ?? []
+
+  return (
+    <>
+      <dt>远端实况</dt>
+      <dd>
+        <span className="proc-state">
+          {st ? (
+            <>
+              <span className="mono">{st.cores > 0 ? `${st.cores} 核` : 'CPU 未知'}</span>
+              {st.loadAvg && <span className="muted"> · 负载 {st.loadAvg}</span>}
+              {st.memTotalMb > 0 && (
+                <span className="muted">
+                  {' '}
+                  · 内存 {st.memUsedMb}/{st.memTotalMb} MB（{st.memPercent}%）
+                </span>
+              )}
+              {st.diskTotalMb > 0 && (
+                <span className="muted">
+                  {' '}
+                  · 磁盘剩 {st.diskFreeMb} MB（已用 {st.diskPercent}%）
+                </span>
+              )}
+              {st.javaVersion && <span className="muted"> · {st.javaVersion}</span>}
+            </>
+          ) : err ? (
+            <span className="muted">查不到：{err}</span>
+          ) : (
+            <span className="muted">未查询</span>
+          )}
+          <button
+            className="btn btn-sm btn-icon"
+            onClick={() => void check()}
+            disabled={busy}
+            title="连到服务器上看一眼 CPU / 内存 / 磁盘 / Java 版本"
+            aria-label="查询远端实况"
+          >
+            <IconRefresh size={13} />
+          </button>
+        </span>
+        {notes.length > 0 && <div className="facts-notes">{notes.join('；')}</div>}
+      </dd>
+    </>
+  )
+}
+
+/**
+ * 「端口占用」状态行。
+ *
+ * 端口被别的进程占了 → 应用起不来 → 又是一轮"部署失败"。
+ * 部署之前查一次，能省掉整轮试错。
+ */
+function PortRow({ app }: { app: AppItem }) {
+  const [st, setSt] = useState<PortCheck | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+
+  const port = app.probePort
+
+  const check = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      setSt(await API.remotePortCheck(app.id, port))
+    } catch (e) {
+      setErr(errText(e))
+      setSt(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <dt>端口占用</dt>
+      <dd>
+        <span className="proc-state">
+          {st ? (
+            st.inUse ? (
+              <>
+                <span className="proc-dot warn" />
+                已被占用
+                {st.listener && <span className="muted"> · {st.listener}</span>}
+              </>
+            ) : (
+              <>
+                <span className="proc-dot on" />
+                空闲
+                {st.source && <span className="muted"> · 依据 {st.source}</span>}
+              </>
+            )
+          ) : err ? (
+            <span className="muted">查不到：{err}</span>
+          ) : (
+            <span className="muted">未查询</span>
+          )}
+          <button
+            className="btn btn-sm btn-icon"
+            onClick={() => void check()}
+            disabled={busy}
+            title={`查一下远端的 ${port} 端口有没有被占用`}
+            aria-label="查询端口占用"
+          >
+            <IconRefresh size={13} />
+          </button>
+        </span>
+        {st?.note && <div className="facts-notes">{st.note}</div>}
       </dd>
     </>
   )
@@ -275,6 +424,8 @@ export default function DetailPanel(p: Props) {
           <dt>远端部署目录</dt>
           <dd className="mono">{a.serverPath || <span className="muted">未设置</span>}</dd>
           <ProcessRow app={a} />
+          <FactsRow app={a} />
+          {a.probePort > 0 && <PortRow app={a} />}
           <dt>启动脚本</dt>
           <dd className="mono">
             {a.shName} {a.scriptArgs}

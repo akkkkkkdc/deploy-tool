@@ -1503,6 +1503,19 @@ mark.hit {
   background: var(--text-3);
 }
 
+.proc-dot.warn {
+  background: var(--warn);
+}
+
+/* 远端实况 / 端口占用下面那行补充说明 —— 要能换行，不能被 dd 的 nowrap 截掉。 */
+.facts-notes {
+  margin-top: 4px;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  white-space: normal;
+  overflow: visible;
+}
+
 .btn-block {
   width: 100%;
 }

@@ -183,8 +183,13 @@ func TestArchiveRemoteJarSkipsWhenAlreadyInHistory(t *testing.T) {
 	defer fr.Close()
 	conn := dialFake(t, fr)
 
-	if err := archiveRemoteJar(conn, fakeserver.RemotePath(dir), "app.jar"); err != nil {
+	// 还原点应该是当前跑着的那一版（它已经在历史里了）。
+	restore, err := archiveRemoteJar(conn, fakeserver.RemotePath(dir), "app.jar")
+	if err != nil {
 		t.Fatalf("不该报错：%v", err)
+	}
+	if restore != ver {
+		t.Errorf("还原点应当是当前这一版 %q，实际 %q", ver, restore)
 	}
 	for _, cmd := range fr.Executed() {
 		if strings.Contains(cmd, "cp -p") {

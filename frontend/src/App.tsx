@@ -50,6 +50,7 @@ const GroupDialog = lazy(() => import('./components/GroupDialog'))
 const HelpDialog = lazy(() => import('./components/HelpDialog'))
 const HistoryDialog = lazy(() => import('./components/HistoryDialog'))
 const RemoteLogDialog = lazy(() => import('./components/RemoteLogDialog'))
+const RollbackDialog = lazy(() => import('./components/RollbackDialog'))
 const ServerDialog = lazy(() => import('./components/ServerDialog'))
 const SettingsDialog = lazy(() => import('./components/SettingsDialog'))
 const TemplateDialog = lazy(() => import('./components/TemplateDialog'))
@@ -87,6 +88,7 @@ export default function App() {
     mavenSkipTestCompile: false,
     mavenOffline: false,
     mavenParallel: false,
+    autoRollback: false,
   })
   // 状态栏右下角只显示"上一次部署了什么"，不需要整张历史表。
   const [lastHistory, setLastHistory] = useState<HistoryItem | null>(null)
@@ -324,6 +326,7 @@ export default function App() {
         startupMs?: number
         startupSource?: string
         startupPort?: number
+        rolledBack?: boolean
       }) => {
         setRunning(false)
         setDurationMs(e.durationMs ?? 0)
@@ -341,6 +344,11 @@ export default function App() {
           if (e.phase) setPhase(e.phase)
           setPhaseState('failed')
           setStatus(`部署失败：${e.error}`)
+          if (e.rolledBack) {
+            // 自动回滚过了 —— 线上跑的是旧版本，这条必须单独说清楚，
+            // 不然用户会以为"部署失败了但线上已经变了"。
+            notify('部署失败，已自动回滚到备份版本并重新启动', 'err')
+          }
           const t = deployTargetRef.current
           setFailure(
             t
@@ -549,6 +557,11 @@ export default function App() {
       label: '回滚到上一版',
       icon: <IconHistory size={13} />,
       onClick: () => void doRollback(a),
+    },
+    {
+      label: '回滚到指定版本…',
+      icon: <IconHistory size={13} />,
+      onClick: () => setDialog({ type: 'rollback', app: a }),
     },
   ]
 
@@ -916,6 +929,7 @@ export default function App() {
             className="btn btn-sm"
             onClick={() => setDialog({ type: 'settings' })}
             title="全局设置"
+            aria-label="全局设置"
           >
             <IconSettings size={14} />
             设置
@@ -1090,6 +1104,25 @@ export default function App() {
             app={dialog.app}
             onClose={() => setDialog(null)}
             notify={notify}
+          />
+        )}
+
+        {dialog?.type === 'rollback' && (
+          <RollbackDialog
+            app={dialog.app}
+            onClose={() => setDialog(null)}
+            onPick={(v) => {
+              // 关掉版本列表，再弹确认 —— 确认框说清楚要退到哪一版。
+              setDialog(null)
+              const when = new Date(v.mtimeUnix * 1000).toLocaleString('zh-CN')
+              setDialog({
+                type: 'confirm',
+                title: '回滚到指定版本',
+                message: `将把远端的 ${dialog.app.jarName} 换回 ${when} 那一版（${fmtBytes(v.size)}），然后重新启动。`,
+                confirmText: '回滚并重启',
+                onConfirm: () => void doDeploy(dialog.app, 'rollback', v.file),
+              })
+            }}
           />
         )}
 

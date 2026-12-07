@@ -18,10 +18,10 @@ import (
 //
 // 只重启 / 回滚没有本地副本可比（want 为零值），这时只做第 1 层。
 //
-// 校验不过**不中断部署**：远端这个 jar 也可能是用户自己放的，
-// 以前的行为也只是记一条 warn。这里保持一致，只是把话说清楚。
+// 返回 false = 远端这个文件和本地那份**对不上**（大小或校验和不对）。
+// 调用方据此决定要不要停下来：传坏了还接着启动，起不来是必然的。
 func verifyRemoteJar(conn *sshx.Conn, remoteJar string, want sshx.Digest, wantSize int64,
-	log Logger, step, totalSteps int) {
+	log Logger, step, totalSteps int) bool {
 
 	logf := func(level, format string, a ...any) {
 		log(level, fmt.Sprintf(format, a...))
@@ -30,31 +30,32 @@ func verifyRemoteJar(conn *sshx.Conn, remoteJar string, want sshx.Digest, wantSi
 	fi, err := conn.Stat(remoteJar)
 	if err != nil {
 		logf("warn", "[%d/%d] 远程文件校验未通过：%v", step, totalSteps, err)
-		return
+		return false
 	}
 	remoteSize := fi.Size()
 
 	if wantSize > 0 && remoteSize != wantSize {
 		logf("err", "[%d/%d] 远程文件大小对不上：本地 %d 字节，远端 %d 字节 —— 传输可能被截断",
 			step, totalSteps, wantSize, remoteSize)
-		return
+		return false
 	}
 	logf("ok", "[%d/%d] 服务器文件确认：%s（%d 字节）", step, totalSteps, remoteJar, remoteSize)
 
 	// 没有本地副本（只重启 / 回滚）→ 到这儿就够了。
 	if want.SHA256 == "" && want.MD5 == "" {
-		return
+		return true
 	}
 
 	algo, sum, err := conn.RemoteChecksum(remoteJar)
 	if err != nil {
 		logf("warn", "[%d/%d] 远端算不了校验和（%v），只比对了文件大小", step, totalSteps, err)
-		return
+		return true
 	}
 	if !want.Match(algo, sum) {
 		logf("err", "[%d/%d] 校验和不一致：远端 %s %s —— 传过去的文件和本地不是同一个，请重试",
 			step, totalSteps, algo, sum)
-		return
+		return false
 	}
 	logf("ok", "[%d/%d] 校验和一致（%s %s…）", step, totalSteps, algo, strings.ToLower(sum[:8]))
+	return true
 }

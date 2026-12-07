@@ -8,6 +8,8 @@ import type {
   HostKey,
   ImportSummary,
   JarVersion,
+  PortCheck,
+  RemoteFacts,
   RemoteLogContent,
   RemoteLogFile,
   RemoteProcessStatus,
@@ -148,6 +150,11 @@ export const API = {
   /** 远端应用进程状态（pid 文件 + 进程在不在）。 */
   remoteStatus: (appId: number) =>
     backend().RemoteStatus(appId) as Promise<RemoteProcessStatus>,
+  /** 远端服务器的实况（CPU / 内存 / 磁盘 / Java 版本）。 */
+  remoteFacts: (appId: number) => backend().RemoteFacts(appId) as Promise<RemoteFacts>,
+  /** 远端某个端口有没有被占用。 */
+  remotePortCheck: (appId: number, port: number) =>
+    backend().RemotePortCheck(appId, port) as Promise<PortCheck>,
 
   chooseDirectory: (title: string, current: string) =>
     backend().ChooseDirectory(title, current) as Promise<string>,

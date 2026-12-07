@@ -114,6 +114,8 @@ func TestFrontendContract(t *testing.T) {
 		{"RemoteLogFile", deploy.RemoteLogFile{}},
 		{"RemoteLogContent", deploy.RemoteLogContent{}},
 		{"RemoteProcessStatus", deploy.RemoteProcessStatus{}},
+		{"RemoteFacts", deploy.RemoteFacts{}},
+		{"PortCheck", deploy.PortCheck{}},
 		{"BranchInfo", gitx.RepoInfo{}},
 		{"GitBranch", gitx.Branch{}},
 		{"BranchCheck", BranchCheck{}},

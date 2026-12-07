@@ -83,6 +83,12 @@ const jarHistoryDir = ".dt-history"
 // jarHistoryKeep 远端最多保留多少个历史 jar。
 const jarHistoryKeep = 5
 
+// autoRollbackProbeBudget 自动回滚之后，确认旧版本有没有起来的等待预算。
+//
+// 比正常探活短：正常探活是 180 秒（大项目启动两分钟很常见），
+// 这里只是确认"换回去之后还在不在"，等太久反而挡着用户干活。
+const autoRollbackProbeBudget = 45 * time.Second
+
 // RemoteDir 返回这个应用在远端的部署目录。
 //
 // 优先用脚本目录，没填就用该应用的远端部署目录；两者都空返回空串
@@ -150,6 +156,11 @@ type Result struct {
 	StartupSource string
 	// StartupPort 探活判定用的端口（0 = 没拿到端口，例如靠日志或健康检查判定的）。
 	StartupPort int
+	// RolledBack 这次部署失败后**已经自动回滚**了。
+	//
+	// 调用方拿它把部署历史标成「已回滚」——
+	// 用户回看历史时得知道线上现在跑的是哪一版。
+	RolledBack bool
 }
 
 // Run 执行部署流程。
@@ -201,8 +212,41 @@ func Run(ctx context.Context, opt Options) Result {
 	needsBuild := mode == ModeFull
 	needsLocalJar := mode == ModeFull || mode == ModeUpload
 
+	// jarBase 是远端 jar 的文件名（不含目录）。
+	//
+	// 提前算出来：自动回滚、取消提示都要用它，
+	// 而它必须比「定位 Jar」那一步更早可用。
+	jarBase := filepath.Base(strings.TrimSpace(app.JarName))
+
+	// 自动回滚的决策依据。
+	//
+	// 默认关（要在「设置」里显式打开）—— 见 autorollback.go 里的三条硬约束：
+	// 用户取消不动线上、没备份不回滚、只重启 / 回滚模式不回滚。
+	rollbackPolicy := RollbackPolicy{
+		Enabled: opt.Settings.AutoRollback,
+		Mode:    mode,
+	}
+
+	// replacedJar 记下「远端的 jar 已经被换掉了」。
+	//
+	// 用户中途取消时用它提示一句：jar 已经换掉了，不是"什么都没发生"。
+	replacedJar := ""
+
 	logf := func(level, format string, a ...any) {
 		log(level, fmt.Sprintf(format, a...))
+	}
+
+	// cancelDeploy 取消一次部署。
+	//
+	// 取消 = 用户说「别碰这台机器了」，所以**绝不自动回滚**：
+	// 自动回滚会改 jar、重启进程，正好跟用户的意图相反。
+	// 但如果 jar 已经换掉了，要说清楚 —— 否则用户以为服务器还停在旧版本。
+	cancelDeploy := func() Result {
+		if replacedJar != "" {
+			logf("warn", "已取消部署。注意：远端的 %s 已经被换成了新版（备份版本 %s 还留在 %s 目录里），需要的话可以在「其它部署方式 → 回滚到指定版本」里换回去",
+				jarBase, replacedJar, jarHistoryDir)
+		}
+		return cancelled(log, progress, curPhase)
 	}
 
 	// 步骤总数按**实际会走的步数**算 —— 只重启时不该显示「[3/7]」。
@@ -264,7 +308,7 @@ func Run(ctx context.Context, opt Options) Result {
 
 	if needsBuild {
 		if err := ctx.Err(); err != nil {
-			return cancelled(log, progress, curPhase)
+			return cancelDeploy()
 		}
 
 		// 分支副本是**独立的一步**。
@@ -311,7 +355,7 @@ func Run(ctx context.Context, opt Options) Result {
 		for scan.Scan() {
 			if ctx.Err() != nil {
 				_ = cmd.Process.Kill()
-				return cancelled(log, progress, curPhase)
+				return cancelDeploy()
 			}
 			line := strings.TrimRight(scan.Text(), "\r")
 			if strings.TrimSpace(line) == "" {
@@ -321,7 +365,7 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 		waitErr := cmd.Wait()
 		if ctx.Err() != nil {
-			return cancelled(log, progress, curPhase)
+			return cancelDeploy()
 		}
 		if waitErr != nil {
 			return fail(log, progress, curPhase, "Maven 打包失败（退出码 %v）", waitErr)
@@ -331,7 +375,6 @@ func Run(ctx context.Context, opt Options) Result {
 
 	// ── 3. 定位 Jar ────────────────────────────────────────────────────────
 	var jarPath string
-	jarBase := filepath.Base(strings.TrimSpace(app.JarName))
 	if needsLocalJar {
 		progress(32, PhaseFindJar)
 		// 打包时 jar 落在「实际打包的那个目录」里 —— 跨分支打包时那是临时导出的
@@ -352,7 +395,7 @@ func Run(ctx context.Context, opt Options) Result {
 	// 防火墙 / NAT 很容易把它掐掉。放到上传前再建，
 	// 连接建好立刻就要用，中间不隔空闲期（之后还有 keepalive 兜底）。
 	if err := ctx.Err(); err != nil {
-		return cancelled(log, progress, curPhase)
+		return cancelDeploy()
 	}
 	progress(40, PhaseConnect)
 	logf("info", "正在连接 %s:%d ...", app.IP, app.Port)
@@ -368,20 +411,8 @@ func Run(ctx context.Context, opt Options) Result {
 		opt.OnHostKey(hostKey.Fingerprint, hostKey.KeyType)
 	}
 
-	// 远端环境顺手看一眼：PATH 里没有 java 时给条提示。
+	// ── 4.1 远端部署目录 ──────────────────────────────────────────────────
 	//
-	// 这是提示不是错误 —— 很多部署脚本自己会 export JAVA_HOME，
-	// 那时候 java 根本不需要在 PATH 里。
-	if out, err := conn.ExecCapture("command -v java 2>/dev/null || which java 2>/dev/null || true"); err == nil {
-		if strings.TrimSpace(out) == "" {
-			logf("info", "  提示：远端 PATH 里没有 java 命令；若启动脚本里已设置 JAVA_HOME 可忽略这一条")
-		}
-	}
-
-	// ── 5. 上传 / 回滚 ─────────────────────────────────────────────────────
-	if err := ctx.Err(); err != nil {
-		return cancelled(log, progress, curPhase)
-	}
 	// 远端目录现在属于**应用**：优先用脚本目录，没填就用该应用的远端部署目录。
 	// 两者都空意味着 Jar 会被传到根目录，必须挡住。
 	scriptDir := RemoteDir(app)
@@ -390,6 +421,124 @@ func Run(ctx context.Context, opt Options) Result {
 			"未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
 	}
 	remoteJar := scriptDir + "/" + jarBase
+
+	// ── 4.2 远端实况：磁盘 / 端口 / Java ───────────────────────────────────
+	//
+	// 「磁盘满了」和「端口被别人占了」是部署失败最常见的两条原因，
+	// 而且**在上传之前就能看出来** —— 早一秒知道，少白等三分钟探活。
+	//
+	// 采集只起一个远端进程（十几条命令塞在同一个脚本里）。
+	facts, portCheck, _ := CollectRemoteFacts(conn, scriptDir, app.ProbePort)
+	if facts.JavaVersion == "" {
+		// 提示不是错误 —— 很多部署脚本自己会 export JAVA_HOME，
+		// 那时候 java 根本不需要在 PATH 里。
+		logf("info", "  提示：远端 PATH 里没有 java 命令；若启动脚本里已设置 JAVA_HOME 可忽略这一条")
+	}
+	if facts.DiskTotalMB > 0 {
+		mount := facts.DiskMount
+		if mount == "" {
+			mount = scriptDir
+		}
+		logf("info", "  远端磁盘：%s 剩余 %d MB / 共 %d MB（已用 %d%%）",
+			mount, facts.DiskFreeMB, facts.DiskTotalMB, facts.DiskPercent)
+		if facts.DiskFreeMB < 512 {
+			logf("warn", "  远端磁盘只剩 %d MB —— 部署前建议先清理，否则上传可能失败", facts.DiskFreeMB)
+		}
+	}
+	if portCheck.InUse {
+		logf("warn", "  端口 %d 已经被占用（%s）—— 启动前请确认旧进程已经停掉",
+			portCheck.Port, portCheck.Listener)
+	}
+
+	// ── 4.3 自动回滚 ──────────────────────────────────────────────────────
+	//
+	// 把远端换回覆盖前备份的那一版。startCmd 非空时顺便重新启动一次。
+	//
+	// 只可能在「换过 jar 之后失败」时触发 —— 还原点就是覆盖前备份的那一版。
+	autoRollback := func(startCmd string) (bool, string) {
+		if reason := rollbackPolicy.Reason(); reason != "" {
+			return false, reason
+		}
+		logf("err", "  正在自动回滚到备份版本 %s ...", rollbackPolicy.BackupVersion)
+		if err := restoreRemoteJar(conn, scriptDir, jarBase, rollbackPolicy.BackupVersion); err != nil {
+			return false, fmt.Sprintf("自动回滚失败：%v", err)
+		}
+		logf("ok", "  已把 %s 换回备份版本 %s", jarBase, rollbackPolicy.BackupVersion)
+		if strings.TrimSpace(startCmd) == "" {
+			return true, ""
+		}
+
+		// 日志快照要在重启**之前**取 —— 否则探活会把重启后的内容当成"本次新增"。
+		var snap LogSnapshot
+		if app.ProbeEnabled {
+			snap = SnapshotRemoteLogs(conn, scriptDir, app.ProbeLog)
+		}
+		logf("info", "  正在用回滚后的版本重新启动 ...")
+		if err := conn.RunStream(startCmd, func(line string) {
+			if strings.TrimSpace(line) != "" {
+				logf("cmd", "  %s", line)
+			}
+		}); err != nil {
+			return true, fmt.Sprintf("已回滚，但重新启动失败：%v", err)
+		}
+		logf("ok", "  回滚后的版本已重新执行启动命令")
+
+		// 回滚之后确认一下旧版本是不是真起来了。
+		//
+		// 这一步很关键：如果旧版本也起不来，说明问题不在新 jar 上
+		//（配置、端口、数据库…），用户得知道。
+		if app.ProbeEnabled {
+			logf("info", "  正在确认回滚后的版本是否启动（最多等 %d 秒）...", int(autoRollbackProbeBudget.Seconds()))
+			pr2 := Probe(ctx, conn, ProbeOptions{
+				Dir:     scriptDir,
+				JarName: jarBase,
+				URL:     app.ProbeURL,
+				LogFile: app.ProbeLog,
+				LogSnap: snap,
+				Port:    app.ProbePort,
+				Budget:  autoRollbackProbeBudget,
+				Log:     log,
+			})
+			if pr2.Alive {
+				logf("ok", "  回滚后的版本已启动成功")
+			} else {
+				logf("err", "  回滚后的版本也没起来：%s —— 说明问题可能不在新 jar 上", pr2.Reason)
+				return true, "回滚后的版本也没启动成功"
+			}
+		}
+		return true, ""
+	}
+
+	// failDeploy 收尾一次失败的部署：需要的话先自动回滚。
+	//
+	// 只有开了「部署失败自动回滚」才会尝试回滚；没开的时候行为跟以前完全一样。
+	failDeploy := func(startCmd, phase, format string, a ...any) Result {
+		rolledBack := false
+		note := ""
+		if rollbackPolicy.Enabled {
+			ok, n := autoRollback(startCmd)
+			rolledBack = ok
+			note = n
+			if !ok {
+				logf("warn", "  没有自动回滚：%s", n)
+			}
+		}
+		msg := fmt.Sprintf(format, a...)
+		log("err", msg)
+		if rolledBack {
+			msg += "（已自动回滚到备份版本）"
+			if note != "" {
+				msg += "：" + note
+			}
+		}
+		progress(-1, PhaseFailed)
+		return Result{OK: false, Err: msg, Phase: phase, RolledBack: rolledBack}
+	}
+
+	// ── 5. 上传 / 回滚 ─────────────────────────────────────────────────────
+	if err := ctx.Err(); err != nil {
+		return cancelDeploy()
+	}
 
 	// uploaded 记下这次上传的本地摘要与大小，校验步骤要拿它跟远端比。
 	// 只重启 / 回滚没有本地副本，这两项保持零值 —— 校验时只做存在性检查。
@@ -412,8 +561,13 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 		// 覆盖之前先把远端现有的 jar 存一份进历史 —— 回滚全靠它。
 		// 存不上不影响部署继续，只是回滚时会少一个版本。
-		if err := archiveRemoteJar(conn, scriptDir, jarBase); err != nil {
+		backup, err := archiveRemoteJar(conn, scriptDir, jarBase)
+		if err != nil {
 			logf("warn", "  备份远端旧 jar 失败（不影响部署继续，回滚会少一个版本）：%v", err)
+		} else if backup != "" {
+			// 记住还原点 —— 部署失败时自动回滚要换回的就是它。
+			rollbackPolicy.BackupVersion = backup
+			logf("ok", "  已备份远端旧 jar：%s", backup)
 		}
 		logf("info", "[%d/%d] 上传 Jar（%s）到 %s ...", next(), totalSteps, humanSize(jarInfo.Size()), remoteJar)
 
@@ -434,10 +588,13 @@ func Run(ctx context.Context, opt Options) Result {
 			}
 		})
 		if err != nil {
-			return fail(log, progress, curPhase, "%s", err.Error())
+			// 上传失败 → 远端的 jar 可能已经被写坏 → 交给 failDeploy 决定要不要回滚。
+			return failDeploy("", curPhase, "%s", err.Error())
 		}
 		uploaded = digest
 		uploadedSize = jarInfo.Size()
+		// jar 已经换成新的了 —— 这一刻起，取消部署也要提醒用户一句。
+		replacedJar = rollbackPolicy.BackupVersion
 		logf("ok", "[%d/%d] Jar 上传完成", step, totalSteps)
 
 	default:
@@ -472,14 +629,19 @@ func Run(ctx context.Context, opt Options) Result {
 	// 传输被截断（大小刚好对不上或文件损坏）根本发现不了。
 	// 现在分两层：SFTP stat 比精确字节数 + 远端算校验和跟本地比。
 	progress(75, PhaseVerify)
-	verifyRemoteJar(conn, remoteJar, uploaded, uploadedSize, log, next(), totalSteps)
+	verifyOK := verifyRemoteJar(conn, remoteJar, uploaded, uploadedSize, log, next(), totalSteps)
+	if !verifyOK && (mode == ModeFull || mode == ModeUpload) {
+		// 传坏了还接着启动是必然起不来 —— 停在这里。
+		// 自动回滚（如果开了）会把远端换回覆盖前的那一版。
+		return failDeploy("", curPhase, "上传到服务器的文件校验不通过，已停止部署")
+	}
 
 	// ── 8. 启动 ────────────────────────────────────────────────────────────
 	//
 	// 有启动脚本就走脚本；没配脚本就用默认方式直接跑 java -jar。
 	// 两种方式都是「后台起、命令立刻返回」，探活才能接着轮询。
 	if err := ctx.Err(); err != nil {
-		return cancelled(log, progress, curPhase)
+		return cancelDeploy()
 	}
 	progress(90, PhaseScript)
 
@@ -536,7 +698,7 @@ func Run(ctx context.Context, opt Options) Result {
 	}
 
 	if err := ctx.Err(); err != nil {
-		return cancelled(log, progress, curPhase)
+		return cancelDeploy()
 	}
 	progress(95, PhaseProbe)
 	logf("info", "[%d/%d] 等待应用启动（探活中）...", next(), totalSteps)
@@ -554,7 +716,8 @@ func Run(ctx context.Context, opt Options) Result {
 	})
 	if !pr.Alive {
 		showProbeLogs(log, pr, scriptDir)
-		return fail(log, progress, PhaseProbe,
+		// 探活没通过 → 应用没起来 → 自动回滚（如果开了）会把旧版本换回去并重启。
+		return failDeploy(fullCmd, PhaseProbe,
 			"等了 %s（探活 %d 次，预算 %s）应用仍未启动：%s",
 			(time.Duration(pr.StartupMs) * time.Millisecond).Round(time.Second),
 			pr.Attempts, budget, pr.Reason)

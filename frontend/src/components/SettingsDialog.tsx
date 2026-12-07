@@ -22,6 +22,7 @@ export default function SettingsDialog({ onClose, onSaved, onImported }: Props) 
     mavenSkipTestCompile: false,
     mavenOffline: false,
     mavenParallel: false,
+    autoRollback: false,
   })
   const [keys, setKeys] = useState<HostKey[]>([])
   const [err, setErr] = useState('')
@@ -34,7 +35,7 @@ export default function SettingsDialog({ onClose, onSaved, onImported }: Props) 
       .then(setSettings)
       .catch((e) => setErr(errText(e)))
     API.listHostKeys()
-      .then(setKeys)
+      .then((v) => setKeys(v ?? []))
       .catch(() => undefined)
   }, [])
 
@@ -259,6 +260,35 @@ export default function SettingsDialog({ onClose, onSaved, onImported }: Props) 
               <span>多模块并行（-T 1C）</span>
             </label>
             <span className="hint">多模块项目明显提速。个别插件不是线程安全的，出问题就关掉。</span>
+          </div>
+        </div>
+
+        <div className="kv-block" style={{ marginTop: 4 }}>
+          <div className="section-title">部署安全网</div>
+          <div className="hint" style={{ marginBottom: 8 }}>
+            覆盖 jar 之前，工具会先把远端现在这一版备份进
+            <span className="mono"> .dt-history/</span>
+            目录。下面这个开关决定：部署失败时要不要
+            <strong>自动</strong>换回去。
+          </div>
+
+          <div className="field">
+            <label className="check-row" htmlFor="auto-rollback">
+              <input
+                id="auto-rollback"
+                type="checkbox"
+                checked={s.autoRollback}
+                onChange={(e) => setSettings({ ...s, autoRollback: e.target.checked })}
+              />
+              <span>部署失败时自动回滚到备份版本</span>
+            </label>
+            <span className="hint">
+              完整部署 / 只上传失败时（探活起不来、上传的文件校验对不上），
+              自动把远端换回覆盖前的那一版并重新启动。默认关。
+              <br />
+              你主动点「取消」时<strong>不会</strong>回滚 —— 取消的意思是别再动这台机器；
+              只重启和手动回滚也不走这条逻辑。
+            </span>
           </div>
         </div>
 

@@ -138,6 +138,14 @@ export interface Settings {
   mavenOffline: boolean
   /** -T 1C 多模块并行构建（默认关）。 */
   mavenParallel: boolean
+  /**
+   * 部署失败时自动把远端换回备份版本（默认关）。
+   *
+   * 打开后：完整部署 / 只上传一旦失败（探活起不来、校验对不上），
+   * 会自动把覆盖前的 jar 换回去并重新启动。
+   * 用户主动取消时**不会**回滚 —— 取消的意思是"别碰这台机器"。
+   */
+  autoRollback: boolean
 }
 
 export interface HistoryItem {
@@ -293,6 +301,61 @@ export interface RemoteProcessStatus {
   ports: number[]
 }
 
+/**
+ * 远端服务器的实况（一次 SSH 往返采回来的一组数）。
+ *
+ * 对应 Spug 的监控中心 / FinalShell 的服务器面板 —— 部署失败最常见的两条原因
+ * （磁盘满、端口被占）都能从这儿提前看出来。
+ */
+export interface RemoteFacts {
+  hostname: string
+  os: string
+  kernel: string
+  arch: string
+  /** CPU 核数。 */
+  cores: number
+  /** 1/5/15 分钟负载。 */
+  loadAvg: string
+  /** 开机时长。 */
+  uptime: string
+  /** 远端 java -version 的第一行（取不到就是空串）。 */
+  javaVersion: string
+  /** 内存总量（MB）。 */
+  memTotalMb: number
+  /** 已用内存（MB）。 */
+  memUsedMb: number
+  /** 可用内存（MB）。 */
+  memAvailableMb: number
+  /** 内存占用百分比。 */
+  memPercent: number
+  /** 部署目录所在分区的总容量（MB）。 */
+  diskTotalMb: number
+  /** 已用空间（MB）。 */
+  diskUsedMb: number
+  /** 剩余空间（MB）。 */
+  diskFreeMb: number
+  /** 磁盘占用百分比。 */
+  diskPercent: number
+  /** 部署目录所在的挂载点。 */
+  diskMount: string
+  /** 采集不到的项的说明（直接显示给用户看）。 */
+  notes: string[]
+}
+
+/** 远端端口占用检查结果。 */
+export interface PortCheck {
+  /** 检查的端口。 */
+  port: number
+  /** 有没有人在监听。 */
+  inUse: boolean
+  /** 占用者信息（进程名 / pid），取不到就是空串。 */
+  listener: string
+  /** 靠什么判断的：'ss' / 'netstat' / 'proc' / ''（判断不了）。 */
+  source: string
+  /** 补充说明。 */
+  note: string
+}
+
 export type Selection =
   | { kind: 'server'; id: number }
   | { kind: 'app'; id: number }
@@ -308,5 +371,6 @@ export type DialogState =
   | { type: 'group'; group?: Group }
   | { type: 'move'; serverId: number }
   | { type: 'remotelogs'; app: AppItem }
+  | { type: 'rollback'; app: AppItem }
   | { type: 'confirm'; title: string; message: string; danger?: boolean; confirmText?: string; onConfirm: () => void }
   | null

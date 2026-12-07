@@ -45,19 +45,27 @@ func clearCurrentVersion(conn *sshx.Conn, dir string) {
 
 // archiveRemoteJar 把远端现有的 jar 存一份进历史目录，并修剪旧版本。
 //
-// 远端还没有这个 jar（第一次部署）时直接返回 nil —— 那不是错误。
+// 返回**还原点**：也就是「刚才跑着的那个 jar」现在存在哪个历史文件里。
+// 自动回滚靠它 —— 部署失败时要把远端换回的就是这一个文件。
+//
+// 三种返回：
+//
+//   - ("", nil)     —— 远端还没有这个 jar（第一次部署）。没有可回滚的东西。
+//   - (版本名, nil) —— 备份好了。版本名可以直接喂给 restoreRemoteJar。
+//   - ("", err)    —— 备份失败。
 //
 // 当前跑的这一版已经在历史里时（上次是回滚回去的）**不再备一份** ——
 // 否则历史里会出现两个一模一样的文件，版本列表看着像乱了。
+// 这时返回的就是那个已有的历史文件名（还原点不变）。
 //
 // 失败**不阻塞部署**（调用方只记一条 warn）：备份不上只是回滚会少一个版本，
 // 不能因为它把整次部署搞黄。
-func archiveRemoteJar(conn *sshx.Conn, dir, jarBase string) error {
+func archiveRemoteJar(conn *sshx.Conn, dir, jarBase string) (string, error) {
 	// 当前这一版已经在历史里 → 不用再备，清掉标记就行。
 	if cur := currentVersionFile(conn, dir); cur != "" {
 		if _, err := conn.Stat(sshx.JoinRemote(dir, jarHistoryDir+"/"+cur)); err == nil {
 			clearCurrentVersion(conn, dir)
-			return nil
+			return cur, nil
 		}
 		// 标记指向的文件没了（被保留数量修剪掉了）→ 当作没有标记。
 		clearCurrentVersion(conn, dir)
@@ -65,25 +73,61 @@ func archiveRemoteJar(conn *sshx.Conn, dir, jarBase string) error {
 
 	// 文件名里的时间戳是 10 位 unix 秒，同位数下字典序 == 数值序，
 	// 所以 sort -r 就是「新的在前」。
+	//
+	// 脚本最后 echo 出备份出来的文件名 —— 调用方需要知道还原点是哪一条。
 	script := fmt.Sprintf(`set -e
-mkdir -p %s
+_dir=%s
+_name=%s."$(date +%%s)"
+mkdir -p "$_dir"
 if [ ! -f %s ]; then exit 0; fi
-_ts=$(date +%%s)
-cp -p %s %s/%s."$_ts"
-ls -1 %s/%s.* 2>/dev/null | sort -r | tail -n +%d | while read -r _f; do rm -f -- "$_f"; done
-echo ok`,
+cp -p %s "$_dir/$_name"
+ls -1 "$_dir"/%s.* 2>/dev/null | sort -r | tail -n +%d | while read -r _f; do rm -f -- "$_f"; done
+echo "$_name"`,
 		shQuote(jarHistoryDir),
 		shQuote(jarBase),
 		shQuote(jarBase),
-		shQuote(jarHistoryDir), shQuote(jarBase),
-		shQuote(jarHistoryDir), shQuote(jarBase),
+		shQuote(jarBase),
+		shQuote(jarBase),
 		jarHistoryKeep+1)
 
 	out, err := conn.ExecCapture("cd " + shQuote(dir) + " && " + script)
 	if err != nil {
-		return fmt.Errorf("%v（远端输出：%s）", err, strings.TrimSpace(out))
+		return "", fmt.Errorf("%v（远端输出：%s）", err, strings.TrimSpace(out))
 	}
-	return nil
+	// 远端还没有这个 jar 时脚本 exit 0 且什么都不输出 → 没有还原点。
+	name := lastNonEmptyLine(out)
+	if name == "" {
+		return "", nil
+	}
+	if !validHistoryName(name) {
+		return "", fmt.Errorf("远端返回的历史版本名不合法：%s", name)
+	}
+	return name, nil
+}
+
+// lastNonEmptyLine 取最后一行非空文本。
+func lastNonEmptyLine(s string) string {
+	lines := strings.Split(s, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		t := strings.TrimSpace(strings.TrimRight(lines[i], "\r"))
+		if t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// validHistoryName 历史版本名是否合法。
+//
+// 版本名会拼进远端路径，必须挡住命令注入：只允许文件名该有的字符。
+func validHistoryName(v string) bool {
+	if v == "" {
+		return false
+	}
+	if strings.ContainsAny(v, "/\\'\"`$;&|<>()\n\r\t ") {
+		return false
+	}
+	return !strings.Contains(v, "..")
 }
 
 // restoreRemoteJar 把历史里的某个版本换回当前 jar 位置。
@@ -99,7 +143,7 @@ func restoreRemoteJar(conn *sshx.Conn, dir, jarBase, version string) error {
 		return fmt.Errorf("没有指定要回滚到哪个版本")
 	}
 	// 版本名来自远端列表，但仍然要挡住命令注入：只允许文件名该有的字符。
-	if strings.ContainsAny(v, "/\\'\"`$;&|<>()\n\r\t ") || strings.Contains(v, "..") {
+	if !validHistoryName(v) {
 		return fmt.Errorf("历史版本名不合法：%s", v)
 	}
 	src := jarHistoryDir + "/" + v

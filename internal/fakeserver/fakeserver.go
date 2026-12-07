@@ -38,6 +38,19 @@ var killRE = regexp.MustCompile(`kill -0 (\d+)`)
 // 这样「进程存活」那套逻辑在测试里也能真的跑通。
 const livenessMarker = "__DT_PID__"
 
+// factsMarker 远端实况采集脚本的输出标记。
+const factsMarker = "###DTFACTS###"
+
+// histNameRE 从备份脚本里抠出 jar 的文件名。
+//
+// 备份脚本长这样：
+//
+//	_name='app.jar'."$(date +%s)"
+//
+// 假服务器不会真的 cp，所以这里从脚本里把名字抠出来，
+// 按"备份成功了"回一个文件名 —— 自动回滚才有还原点可用。
+var histNameRE = regexp.MustCompile(`_name='([^']+)'`)
+
 // Server 一台假的远端服务器。
 type Server struct {
 	listener net.Listener
@@ -188,6 +201,32 @@ func (s *Server) exec(cmd string) string {
 			return fmt.Sprintf("__DT_PID__ %d\n__DT_PORTS__ 9500\n", s.alivePID)
 		}
 		return "__DT_PID__ \n__DT_PORTS__ \n"
+	}
+
+	// 远端实况采集：给一份固定的、格式正确的输出，
+	// 这样「采集 → 解析」这条路径在测试里也能真的跑通。
+	if strings.Contains(cmd, factsMarker) {
+		return factsMarker + `
+HOSTNAME=fake-host
+OS=Fake Linux
+KERNEL=Fake 1.0
+ARCH=x86_64
+CORES=4
+LOAD=0.10 0.20 0.30
+UPTIME=12345.67
+JAVA=openjdk version "17.0.9"
+MEM=8192 4096 3072
+DISK=51200 20480 30720 40% /
+` + "###DTPORT###" + `
+SRC=ss
+INUSE=0
+OWNER=
+`
+	}
+
+	// 历史备份：假装 cp 成功了，还原点是一个固定的文件名。
+	if m := histNameRE.FindStringSubmatch(cmd); m != nil {
+		return fmt.Sprintf("%s.1700000000\n", m[1])
 	}
 
 	m := killRE.FindStringSubmatch(cmd)

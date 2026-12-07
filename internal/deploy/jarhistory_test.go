@@ -1,8 +1,12 @@
 package deploy
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"deploytool/internal/fakeserver"
 )
 
 // TestRestoreRemoteJarRejectsBadVersion 版本名必须挡住命令注入。
@@ -63,6 +67,46 @@ func TestRestoreRemoteJarRejectsBadVersion(t *testing.T) {
 				t.Fatalf("版本名 %q 应当被防线拦下（期望文案含 %q），实际错误：%v", v, want, err)
 			}
 		})
+	}
+}
+
+// TestArchiveThenRestoreRoundTrip 备份报出来的还原点要能被回滚直接用。
+//
+// 这是自动回滚的闭环：archiveRemoteJar 报一个版本名 → restoreRemoteJar 拿它换回去。
+// 两边的名字校验必须一致，否则自动回滚会在最后一步被自己挡下来。
+func TestArchiveThenRestoreRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	// 历史目录要先在（真机上 archive 的脚本会 mkdir，假服务器不会跑 shell，
+	// 所以这里手动建 —— 否则写 .current 标记会失败）。
+	if err := os.MkdirAll(filepath.Join(dir, jarHistoryDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.jar"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fr, err := fakeserver.Start(dir, 12345)
+	if err != nil {
+		t.Fatalf("起假服务器失败: %v", err)
+	}
+	defer fr.Close()
+	conn := dialFake(t, fr)
+	remote := fakeserver.RemotePath(dir)
+
+	version, err := archiveRemoteJar(conn, remote, "app.jar")
+	if err != nil {
+		t.Fatalf("备份失败: %v", err)
+	}
+	if version == "" {
+		t.Fatalf("备份成功就该报出还原点")
+	}
+
+	// 报出来的名字必须过得了回滚那一关。
+	if err := restoreRemoteJar(conn, remote, "app.jar", version); err != nil {
+		t.Fatalf("还原点 %q 回滚时被挡下了: %v", version, err)
+	}
+	// 回滚完要记下「当前跑的是这一版」—— 界面才知道下一格该退到哪。
+	if got := currentVersionFile(conn, remote); got != version {
+		t.Errorf("回滚后的当前版本标记 = %q，期望 %q", got, version)
 	}
 }
 

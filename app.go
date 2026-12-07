@@ -636,6 +636,8 @@ type DeployDoneEvent struct {
 	StartupSource string `json:"startupSource"`
 	// StartupPort 探活判定用的端口（0 = 没拿到端口）。
 	StartupPort int `json:"startupPort"`
+	// RolledBack 这次失败之后已经自动回滚了（线上跑的是旧版本）。
+	RolledBack bool `json:"rolledBack"`
 }
 
 // ─── 日志批处理 ──────────────────────────────────────────────────────────────
@@ -857,6 +859,9 @@ func (a *App) StartDeploy(appID int, mode string, rollbackVersion string) error 
 			status = "failed"
 			if strings.Contains(result.Err, "取消") {
 				status = "cancelled"
+			} else if result.RolledBack {
+				// 失败但已经自动回滚了 —— 线上跑的是旧版本，单独标一种状态。
+				status = "rolledback"
 			}
 		}
 		durationMs := time.Since(startedAt).Milliseconds()
@@ -881,6 +886,7 @@ func (a *App) StartDeploy(appID int, mode string, rollbackVersion string) error 
 			StartupMs:     result.StartupMs,
 			StartupSource: result.StartupSource,
 			StartupPort:   result.StartupPort,
+			RolledBack:    result.RolledBack,
 		})
 	}()
 
@@ -1071,6 +1077,44 @@ func (a *App) RemoteStatus(appID int) (deploy.RemoteProcessStatus, error) {
 		return deploy.RemoteProcessStatus{}, fmt.Errorf("未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
 	}
 	return deploy.CheckRemoteProcess(conn, dir, ap.JarName), nil
+}
+
+// RemoteFacts 查远端服务器的实况（CPU / 内存 / 磁盘 / Java 版本）。
+//
+// 手动触发，不轮询 —— 跟「线上进程」那行一个规矩：
+// 每次开界面就连一遍服务器既慢又吵。
+func (a *App) RemoteFacts(appID int) (deploy.RemoteFacts, error) {
+	conn, ap, err := a.dialApp(appID)
+	if err != nil {
+		return deploy.RemoteFacts{}, err
+	}
+	defer conn.Close()
+
+	dir := deploy.RemoteDir(ap)
+	if dir == "" {
+		return deploy.RemoteFacts{}, fmt.Errorf("未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
+	}
+	facts, _, err := deploy.CollectRemoteFacts(conn, dir, ap.ProbePort)
+	return facts, err
+}
+
+// RemotePortCheck 查某个端口在远端有没有被占用。
+func (a *App) RemotePortCheck(appID int, port int) (deploy.PortCheck, error) {
+	conn, ap, err := a.dialApp(appID)
+	if err != nil {
+		return deploy.PortCheck{}, err
+	}
+	defer conn.Close()
+
+	if port <= 0 || port > 65535 {
+		return deploy.PortCheck{}, fmt.Errorf("端口号不合法：%d", port)
+	}
+	dir := deploy.RemoteDir(ap)
+	if dir == "" {
+		return deploy.PortCheck{}, fmt.Errorf("未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
+	}
+	_, pc, err := deploy.CollectRemoteFacts(conn, dir, port)
+	return pc, err
 }
 
 // ─── 辅助 ────────────────────────────────────────────────────────────────────

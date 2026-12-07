@@ -8,6 +8,8 @@ const STATUS: Record<string, { text: string; cls: string }> = {
   success: { text: '成功', cls: 'badge-ok' },
   failed: { text: '失败', cls: 'badge-err' },
   cancelled: { text: '已取消', cls: 'badge-warn' },
+  // 失败但已经自动回滚了 —— 线上跑的是旧版本，跟"失败"不是一回事。
+  rolledback: { text: '已回滚', cls: 'badge-warn' },
 }
 
 /** 每页 10 条 —— 部署历史只是留个底，不需要一次铺开。 */

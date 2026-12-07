@@ -133,6 +133,12 @@ type Settings struct {
 	MavenSkipTestCompile bool `json:"mavenSkipTestCompile"`
 	MavenOffline         bool `json:"mavenOffline"`  // -o：离线，快但缺依赖会直接失败（默认关）
 	MavenParallel        bool `json:"mavenParallel"` // -T 1C：多模块并行（默认关）
+
+	// AutoRollback 部署失败时自动把远端换回备份版本（默认关）。
+	//
+	// **默认关是有意的**：这个开关一动就改线上 jar 并重启进程，
+	// 必须由用户自己决定要不要。打开之后的语义见 internal/deploy/autorollback.go。
+	AutoRollback bool `json:"autoRollback"`
 }
 
 // mavenDefaults Maven 构建开关的默认值。
@@ -855,6 +861,7 @@ func (s *Store) GetSettings() Settings {
 		MavenSkipTestCompile: getBool("maven_skip_test_compile"),
 		MavenOffline:         getBool("maven_offline"),
 		MavenParallel:        getBool("maven_parallel"),
+		AutoRollback:         getBool("auto_rollback"),
 	}
 }
 
@@ -932,6 +939,7 @@ func (s *Store) SaveSettings(v Settings) error {
 		"maven_skip_test_compile": boolStr(v.MavenSkipTestCompile),
 		"maven_offline":           boolStr(v.MavenOffline),
 		"maven_parallel":          boolStr(v.MavenParallel),
+		"auto_rollback":           boolStr(v.AutoRollback),
 	}
 	for k, val := range pairs {
 		if _, err := s.db.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)`, k, val); err != nil {
