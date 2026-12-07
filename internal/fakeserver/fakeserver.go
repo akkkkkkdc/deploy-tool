@@ -224,6 +224,15 @@ OWNER=
 `
 	}
 
+	// 历史版本列表：脚本长这样（cd 到目录 + 循环 stat + printf）。
+	//
+	// 假服务器不会真的跑 shell，所以这里从命令里把目录和 jar 名抠出来，
+	// 直接读本地那个 .dt-history 目录 —— 有几个版本就列几个，
+	// 没有就返回空。这样"没有历史版本"和"有历史版本"两种情况都能测。
+	if strings.Contains(cmd, ".dt-history") && strings.Contains(cmd, "printf") {
+		return listHistory(cmd)
+	}
+
 	// 历史备份：假装 cp 成功了，还原点是一个固定的文件名。
 	if m := histNameRE.FindStringSubmatch(cmd); m != nil {
 		return fmt.Sprintf("%s.1700000000\n", m[1])
@@ -252,4 +261,58 @@ func RemotePath(local string) string {
 		return "/" + filepath.ToSlash(local)
 	}
 	return local
+}
+
+// listDirRE 从命令里抠出 `cd '<目录>'` 的目录部分。
+var listDirRE = regexp.MustCompile(`cd '([^']*)'`)
+
+// listJarRE 从命令里抠出历史文件的 glob 前缀（jar 名）。
+var listJarRE = regexp.MustCompile(`\.dt-history'/'([^']+)'\.\*`)
+
+// listHistory 假装跑一遍历史版本列表脚本。
+//
+// 输出格式跟真脚本一模一样：文件名 \t 修改时间(秒) \t 字节数。
+// 直接读本地那个 .dt-history 目录 —— 有几个版本就列几个，没有就返回空。
+func listHistory(cmd string) string {
+	mDir := listDirRE.FindStringSubmatch(cmd)
+	mJar := listJarRE.FindStringSubmatch(cmd)
+	if mDir == nil || mJar == nil {
+		return ""
+	}
+	dir := localFromRemote(mDir[1])
+	jarBase := mJar[1]
+
+	entries, err := os.ReadDir(filepath.Join(dir, ".dt-history"))
+	if err != nil {
+		return ""
+	}
+	var sb strings.Builder
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, jarBase+".") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(&sb, "%s\t%d\t%d\n", name, info.ModTime().Unix(), info.Size())
+	}
+	return sb.String()
+}
+
+// localFromRemote 把远端路径还原成本地路径。
+//
+// 远端路径在 Windows 上是 "/C:/Users/..."，去掉那个开头的斜杠就是本地路径。
+func localFromRemote(p string) string {
+	if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+		c := p[1]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			return p[1:]
+		}
+	}
+	return p
 }

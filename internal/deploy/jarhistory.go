@@ -75,20 +75,7 @@ func archiveRemoteJar(conn *sshx.Conn, dir, jarBase string) (string, error) {
 	// 所以 sort -r 就是「新的在前」。
 	//
 	// 脚本最后 echo 出备份出来的文件名 —— 调用方需要知道还原点是哪一条。
-	script := fmt.Sprintf(`set -e
-_dir=%s
-_name=%s."$(date +%%s)"
-mkdir -p "$_dir"
-if [ ! -f %s ]; then exit 0; fi
-cp -p %s "$_dir/$_name"
-ls -1 "$_dir"/%s.* 2>/dev/null | sort -r | tail -n +%d | while read -r _f; do rm -f -- "$_f"; done
-echo "$_name"`,
-		shQuote(jarHistoryDir),
-		shQuote(jarBase),
-		shQuote(jarBase),
-		shQuote(jarBase),
-		shQuote(jarBase),
-		jarHistoryKeep+1)
+	script := archiveScript(jarBase)
 
 	out, err := conn.ExecCapture("cd " + shQuote(dir) + " && " + script)
 	if err != nil {
@@ -103,6 +90,28 @@ echo "$_name"`,
 		return "", fmt.Errorf("远端返回的历史版本名不合法：%s", name)
 	}
 	return name, nil
+}
+
+// archiveScript 备份历史 jar 的 shell 脚本。
+//
+// 抽成独立函数，是为了能**真的跑一遍**（见 shellscript_test.go）。
+// 这段脚本是拼出来的字符串，界面上完全看不出来 ——
+// 真服务器上炸的时候，用户只看到一句「回滚失败」，根本查不出是哪一环坏了。
+func archiveScript(jarBase string) string {
+	return fmt.Sprintf(`set -e
+_dir=%s
+_name=%s."$(date +%%s)"
+mkdir -p "$_dir"
+if [ ! -f %s ]; then exit 0; fi
+cp -p %s "$_dir/$_name"
+ls -1 "$_dir"/%s.* 2>/dev/null | sort -r | tail -n +%d | while read -r _f; do rm -f -- "$_f"; done
+echo "$_name"`,
+		shQuote(jarHistoryDir),
+		shQuote(jarBase),
+		shQuote(jarBase),
+		shQuote(jarBase),
+		shQuote(jarBase),
+		jarHistoryKeep+1)
 }
 
 // lastNonEmptyLine 取最后一行非空文本。
@@ -130,6 +139,21 @@ func validHistoryName(v string) bool {
 	return !strings.Contains(v, "..")
 }
 
+// restoreScript 把历史里的某个版本换回当前 jar 位置的 shell 脚本。
+//
+// 和 archiveScript 一样抽出来，是为了能在真 shell 里跑一遍。
+func restoreScript(jarBase, version string) string {
+	src := jarHistoryDir + "/" + version
+	return fmt.Sprintf(`set -e
+[ -f %s ] || { echo "历史版本不存在：%s"; exit 1; }
+cp -f %s %s.dt-restore-tmp
+mv -f %s.dt-restore-tmp %s
+echo ok`,
+		shQuote(src), version,
+		shQuote(src), shQuote(jarBase),
+		shQuote(jarBase), shQuote(jarBase))
+}
+
 // restoreRemoteJar 把历史里的某个版本换回当前 jar 位置。
 //
 // **先拷到临时文件再 mv**，不直接 cp 覆盖：cp 写一半被打断会在远端留下
@@ -146,16 +170,7 @@ func restoreRemoteJar(conn *sshx.Conn, dir, jarBase, version string) error {
 	if !validHistoryName(v) {
 		return fmt.Errorf("历史版本名不合法：%s", v)
 	}
-	src := jarHistoryDir + "/" + v
-
-	script := fmt.Sprintf(`set -e
-[ -f %s ] || { echo "历史版本不存在：%s"; exit 1; }
-cp -f %s %s.dt-restore-tmp
-mv -f %s.dt-restore-tmp %s
-echo ok`,
-		shQuote(src), v,
-		shQuote(src), shQuote(jarBase),
-		shQuote(jarBase), shQuote(jarBase))
+	script := restoreScript(jarBase, v)
 
 	out, err := conn.ExecCapture("cd " + shQuote(dir) + " && " + script)
 	if err != nil {

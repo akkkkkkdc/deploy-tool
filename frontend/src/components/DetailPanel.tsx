@@ -168,41 +168,39 @@ function FactsRow({ app }: { app: AppItem }) {
   return (
     <>
       <dt>远端实况</dt>
-      <dd>
-        <span className="proc-state">
-          {st ? (
-            <>
-              <span className="mono">{st.cores > 0 ? `${st.cores} 核` : 'CPU 未知'}</span>
-              {st.loadAvg && <span className="muted"> · 负载 {st.loadAvg}</span>}
-              {st.memTotalMb > 0 && (
-                <span className="muted">
-                  {' '}
-                  · 内存 {st.memUsedMb}/{st.memTotalMb} MB（{st.memPercent}%）
-                </span>
-              )}
-              {st.diskTotalMb > 0 && (
-                <span className="muted">
-                  {' '}
-                  · 磁盘剩 {st.diskFreeMb} MB（已用 {st.diskPercent}%）
-                </span>
-              )}
-              {st.javaVersion && <span className="muted"> · {st.javaVersion}</span>}
-            </>
-          ) : err ? (
-            <span className="muted">查不到：{err}</span>
-          ) : (
-            <span className="muted">未查询</span>
-          )}
-          <button
-            className="btn btn-sm btn-icon"
-            onClick={() => void check()}
-            disabled={busy}
-            title="连到服务器上看一眼 CPU / 内存 / 磁盘 / Java 版本"
-            aria-label="查询远端实况"
-          >
-            <IconRefresh size={13} />
-          </button>
-        </span>
+      <dd className="kv-wrap">
+        {st ? (
+          <>
+            <span className="mono">{st.cores > 0 ? `${st.cores} 核` : 'CPU 未知'}</span>
+            {st.loadAvg && <span className="muted"> · 负载 {st.loadAvg}</span>}
+            {st.memTotalMb > 0 && (
+              <span className="muted">
+                {' '}
+                · 内存 {st.memUsedMb}/{st.memTotalMb} MB（{st.memPercent}%）
+              </span>
+            )}
+            {st.diskTotalMb > 0 && (
+              <span className="muted">
+                {' '}
+                · 磁盘剩 {st.diskFreeMb} MB（已用 {st.diskPercent}%）
+              </span>
+            )}
+            {st.javaVersion && <span className="muted"> · {st.javaVersion}</span>}
+          </>
+        ) : err ? (
+          <span className="muted">查不到：{err}</span>
+        ) : (
+          <span className="muted">未查询</span>
+        )}
+        <button
+          className="btn btn-sm btn-icon facts-refresh"
+          onClick={() => void check()}
+          disabled={busy}
+          title="连到服务器上看一眼 CPU / 内存 / 磁盘 / Java 版本"
+          aria-label="查询远端实况"
+        >
+          <IconRefresh size={13} />
+        </button>
         {notes.length > 0 && <div className="facts-notes">{notes.join('；')}</div>}
       </dd>
     </>
@@ -238,7 +236,7 @@ function PortRow({ app }: { app: AppItem }) {
   return (
     <>
       <dt>端口占用</dt>
-      <dd>
+      <dd className="kv-wrap">
         <span className="proc-state">
           {st ? (
             st.inUse ? (

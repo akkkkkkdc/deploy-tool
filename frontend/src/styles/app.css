@@ -1516,6 +1516,23 @@ mark.hit {
   overflow: visible;
 }
 
+/*
+ * 「远端实况」那一行很长（核数 / 负载 / 内存 / 磁盘 / Java 版本）。
+ * .kv dd 默认是 nowrap + ellipsis —— 窗口一小就少一半信息，
+ * 而且界面上没有任何办法看全。这里给它换行。
+ */
+.kv dd.kv-wrap {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+/* 刷新按钮跟在文字后面，别被顶到下一行去。 */
+.facts-refresh {
+  vertical-align: middle;
+  margin-left: 4px;
+}
+
 .btn-block {
   width: 100%;
 }

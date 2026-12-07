@@ -227,10 +227,12 @@ func Run(ctx context.Context, opt Options) Result {
 		Mode:    mode,
 	}
 
-	// replacedJar 记下「远端的 jar 已经被换掉了」。
+	// jarReplaced 记下「远端的 jar 已经被换掉了」。
 	//
 	// 用户中途取消时用它提示一句：jar 已经换掉了，不是"什么都没发生"。
-	replacedJar := ""
+	// 注意这跟"有没有备份成功"是两件事 —— 备份失败时 jar 照样被换了，
+	// 只是没法自动换回去，所以提示要分开说。
+	jarReplaced := false
 
 	logf := func(level, format string, a ...any) {
 		log(level, fmt.Sprintf(format, a...))
@@ -242,9 +244,14 @@ func Run(ctx context.Context, opt Options) Result {
 	// 自动回滚会改 jar、重启进程，正好跟用户的意图相反。
 	// 但如果 jar 已经换掉了，要说清楚 —— 否则用户以为服务器还停在旧版本。
 	cancelDeploy := func() Result {
-		if replacedJar != "" {
-			logf("warn", "已取消部署。注意：远端的 %s 已经被换成了新版（备份版本 %s 还留在 %s 目录里），需要的话可以在「其它部署方式 → 回滚到指定版本」里换回去",
-				jarBase, replacedJar, jarHistoryDir)
+		if jarReplaced {
+			if rollbackPolicy.BackupVersion != "" {
+				logf("warn", "已取消部署。注意：远端的 %s 已经被换成了新版（备份版本 %s 还留在 %s 目录里），需要的话可以在「其它部署方式 → 回滚到指定版本」里换回去",
+					jarBase, rollbackPolicy.BackupVersion, jarHistoryDir)
+			} else {
+				logf("warn", "已取消部署。注意：远端的 %s 已经被换成了新版（这次没备份成功，没法直接换回去），请自行确认线上跑的是哪一版",
+					jarBase)
+			}
 		}
 		return cancelled(log, progress, curPhase)
 	}
@@ -594,7 +601,7 @@ func Run(ctx context.Context, opt Options) Result {
 		uploaded = digest
 		uploadedSize = jarInfo.Size()
 		// jar 已经换成新的了 —— 这一刻起，取消部署也要提醒用户一句。
-		replacedJar = rollbackPolicy.BackupVersion
+		jarReplaced = true
 		logf("ok", "[%d/%d] Jar 上传完成", step, totalSteps)
 
 	default:
