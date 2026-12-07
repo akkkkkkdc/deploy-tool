@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestJudgeLogStarted 日志里有启动完成关键字时判定为已启动，
@@ -569,5 +570,103 @@ func TestWaitingForHint(t *testing.T) {
 	}
 	if !strings.Contains(hint, "还没开始监听") {
 		t.Fatalf("等待提示应当说清楚还没监听: %q", hint)
+	}
+}
+
+// TestProbeIntervalAt 探活间隔必须前密后疏并封顶。
+//
+// 这是「时间预算」方案的核心：起得快的应用要能很快被抓到，
+// 起得慢的（2 分钟）后面 20 秒一轮照样等得到。
+func TestProbeIntervalAt(t *testing.T) {
+	if got := probeIntervalAt(0); got != 0 {
+		t.Fatalf("第 0 轮不该等待（第一次立刻探），实际 %s", got)
+	}
+	prev := time.Duration(0)
+	for n := 1; n <= 5; n++ {
+		d := probeIntervalAt(n)
+		if d <= 0 {
+			t.Fatalf("第 %d 轮必须等待，实际 %s", n, d)
+		}
+		if d < prev {
+			t.Fatalf("间隔不该越来越短：第 %d 轮 %s < 第 %d 轮 %s", n, d, n-1, prev)
+		}
+		prev = d
+	}
+	// 之后一律封顶，不能无限增长。
+	if got := probeIntervalAt(50); got != probeMaxInterval {
+		t.Fatalf("间隔应当封顶在 %s，实际 %s", probeMaxInterval, got)
+	}
+	// 第一轮必须很短 —— 否则「起得快的应用不用白等」这个目标就没了。
+	if probeIntervalAt(1) > 3*time.Second {
+		t.Fatalf("第一轮间隔太长（%s），快的应用会白等", probeIntervalAt(1))
+	}
+}
+
+// TestDefaultProbeBudget 默认预算必须盖得住 2 分钟启动的项目。
+func TestDefaultProbeBudget(t *testing.T) {
+	if DefaultProbeBudget < 150*time.Second {
+		t.Fatalf("默认预算 %s 盖不住 2 分钟启动的项目", DefaultProbeBudget)
+	}
+}
+
+// TestProbeBudget 应用配置里的秒数换算成预算，非法值退回默认。
+func TestProbeBudget(t *testing.T) {
+	if got := probeBudget(0); got != DefaultProbeBudget {
+		t.Fatalf("0 应当退回默认预算，实际 %s", got)
+	}
+	if got := probeBudget(-5); got != DefaultProbeBudget {
+		t.Fatalf("负数应当退回默认预算，实际 %s", got)
+	}
+	if got := probeBudget(99999); got != DefaultProbeBudget {
+		t.Fatalf("离谱的值应当退回默认预算，实际 %s", got)
+	}
+	if got := probeBudget(300); got != 300*time.Second {
+		t.Fatalf("300 秒应当原样生效，实际 %s", got)
+	}
+}
+
+// TestFindFatalHintStrict 致命特征必须比「可疑特征」严。
+//
+// Caused by: 只是异常堆栈里的一行，被 catch 住打日志的非致命异常也会出现 ——
+// 拿它提前判失败会把其实能起来的应用误报成失败。
+func TestFindFatalHintStrict(t *testing.T) {
+	fatal := []string{
+		"2026-12-03 10:00:01 ERROR ... APPLICATION FAILED TO START",
+		"Exception in thread \"main\" java.lang.IllegalStateException",
+		"Error starting ApplicationContext",
+	}
+	for _, l := range fatal {
+		if findFatalHint([]string{l}) == "" {
+			t.Fatalf("应当认作致命失败：%q", l)
+		}
+		if findFailureHint([]string{l}) == "" {
+			t.Fatalf("致命特征也必然是可疑特征：%q", l)
+		}
+	}
+	// 只有 Caused by: —— 可疑但不能断定，必须继续等。
+	only := []string{"2026-12-03 10:00:01 WARN ... retry failed\nCaused by: java.net.SocketTimeoutException"}
+	if findFailureHint(only) == "" {
+		t.Fatal("Caused by: 应当算可疑特征")
+	}
+	if findFatalHint(only) != "" {
+		t.Fatal("只有 Caused by: 时不该判致命失败 —— 会误伤能起来的应用")
+	}
+	if findFatalHint([]string{"一切正常"}) != "" {
+		t.Fatal("正常日志不该报致命失败")
+	}
+}
+
+// TestParseProbeOutputRan 解析成功的结果必须标记 ran=true。
+//
+// 探活命令本身失败（SSH 抖动）时 ran=false，调用方据此不把
+// 「没拿到输出」当成「应用没起来」。
+func TestParseProbeOutputRan(t *testing.T) {
+	r := parseProbeOutput("__PID__\n\n__LOGS__\n__PORTS__\n__HTTP__\n-\n")
+	if !r.ran {
+		t.Fatal("解析成功的结果应当标记 ran=true")
+	}
+	// 空的 probeOnceResult（命令失败时返回的就是它）必须 ran=false。
+	if (probeOnceResult{}).ran {
+		t.Fatal("零值必须 ran=false")
 	}
 }

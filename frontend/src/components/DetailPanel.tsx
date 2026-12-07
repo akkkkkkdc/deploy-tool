@@ -178,9 +178,9 @@ export default function DetailPanel(p: Props) {
           <dd>
             {a.probeEnabled ? (
               <span className="muted">
-                已开启（最多 5 次 / 间隔 30 秒）
-                {a.probePort > 0 && ` · 服务端口 ${a.probePort}`}
-                {' · 等这个 jar 的端口开始监听'}
+                {`已开启（最长等 ${a.probeTimeoutSec > 0 ? a.probeTimeoutSec : 180} 秒，间隔前密后疏）` +
+                  (a.probePort > 0 ? ` · 服务端口 ${a.probePort}` : '') +
+                  ' · 等这个 jar 的端口开始监听'}
               </span>
             ) : (
               <span className="muted">未开启</span>

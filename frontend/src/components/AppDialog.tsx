@@ -24,6 +24,9 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
   const [serverPath, setServerPath] = useState(app?.serverPath ?? '')
   const [probeEnabled, setProbeEnabled] = useState(app?.probeEnabled ?? true)
   const [probePort, setProbePort] = useState(app?.probePort ? String(app.probePort) : '')
+  const [probeTimeout, setProbeTimeout] = useState(
+    app?.probeTimeoutSec ? String(app.probeTimeoutSec) : '',
+  )
   const [serverId, setServerId] = useState<number>(
     app?.serverId ?? presetServerId ?? servers[0]?.id ?? 0,
   )
@@ -77,6 +80,7 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
         probeUrl: app?.probeUrl ?? '',
         probeLog: app?.probeLog ?? '',
         probePort: Number(probePort) || 0,
+        probeTimeoutSec: Number(probeTimeout) || 0,
       })
       onSaved()
       onClose()
@@ -246,26 +250,44 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
             </label>
             <span className="hint">
               启动脚本跑完不代表应用起来了。开启后会盯着这个 jar 的服务端口，
-              等它真正开始监听才算启动成功；最多 5 次、每次间隔 30 秒。
-              起不来会说明还在等什么。
+              等它真正开始监听才算启动成功；默认最长等 3 分钟，间隔前密后疏
+              （2 / 3 / 5 / 8 / 12 秒，之后每 20 秒一次）。起不来会说明还在等什么。
             </span>
           </div>
 
           {probeEnabled && (
-            <div className="field">
-              <label htmlFor="app-probe-port">服务端口（可选）</label>
-              <input
-                id="app-probe-port"
-                className="input"
-                value={probePort}
-                placeholder="8080"
-                inputMode="numeric"
-                onChange={(e) => setProbePort(e.target.value.replace(/[^\d]/g, ''))}
-              />
-              <span className="hint">
-                填了就只认这个端口。留空则自动找 —— 从这个 jar 进程实际监听的端口里认。
-              </span>
-            </div>
+            <>
+              <div className="field">
+                <label htmlFor="app-probe-port">服务端口（可选）</label>
+                <input
+                  id="app-probe-port"
+                  className="input"
+                  value={probePort}
+                  placeholder="8080"
+                  inputMode="numeric"
+                  onChange={(e) => setProbePort(e.target.value.replace(/[^\d]/g, ''))}
+                />
+                <span className="hint">
+                  填了就只认这个端口。留空则自动找 —— 从这个 jar 进程实际监听的端口里认。
+                </span>
+              </div>
+
+              <div className="field">
+                <label htmlFor="app-probe-timeout">探活最长等待（秒）</label>
+                <input
+                  id="app-probe-timeout"
+                  className="input"
+                  value={probeTimeout}
+                  placeholder="180"
+                  inputMode="numeric"
+                  onChange={(e) => setProbeTimeout(e.target.value.replace(/[^\d]/g, ''))}
+                />
+                <span className="hint">
+                  留空用默认的 180 秒。启动特别慢的项目（Spring Boot 大工程两分钟很常见）
+                  可以调大；日志里已经写明启动失败时会立刻结束，不会干等到超时。
+                </span>
+              </div>
+            </>
           )}
         </div>
       </div>

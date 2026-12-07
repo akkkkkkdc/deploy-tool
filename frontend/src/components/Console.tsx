@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import type { LogLine } from '../types'
+import type { DeployMode, LogLine } from '../types'
 import { IconCheck, IconCopy, IconStop, IconTrash, IconX } from './Icon'
 
 /** 部署步骤条。 */
@@ -12,6 +12,39 @@ const STEPS = [
   { key: 'script', label: '脚本' },
   { key: 'probe', label: '探活', probe: true },
 ]
+
+/**
+ * 每种模式**实际会走哪几步**。
+ *
+ * 只重启时不该出现「打包 / 定位 / 上传」—— 步骤条上摆着几步根本不会发生的步骤，
+ * 用户会以为工具跳过了它们。
+ */
+const MODE_STEPS: Record<DeployMode, string[]> = {
+  full: ['maven', 'find_jar', 'upload', 'record', 'verify', 'script', 'probe'],
+  upload: ['find_jar', 'upload', 'record', 'verify', 'script', 'probe'],
+  restart: ['script', 'probe'],
+  rollback: ['upload', 'record', 'verify', 'script', 'probe'],
+}
+
+/** 某些模式下同一个步骤槽位干的是别的事，标签要跟着改。 */
+const MODE_LABEL: Partial<Record<DeployMode, Record<string, string>>> = {
+  rollback: { upload: '回滚' },
+}
+
+/**
+ * 把后端推来的阶段落到这次流程里真实存在的一步上。
+ *
+ * 预检（prepare）和建连接（connect）本身不是步骤条上的一格：
+ * 不映射的话它们会让整条步骤条变灰（找不到下标）。
+ * connect 现在推迟到上传前才发生，所以归到「上传」；只重启模式没有上传，归到第一步。
+ */
+function phaseStep(phase: string, mode: DeployMode): string {
+  const allowed = MODE_STEPS[mode]
+  if (allowed.includes(phase)) return phase
+  if (phase === 'connect') return allowed.includes('upload') ? 'upload' : allowed[0]
+  // prepare / done / failed 之类：归到第一步，步骤条至少有个着落。
+  return allowed[0]
+}
 
 const PHASE_TEXT: Record<string, string> = {
   prepare: '检查本地环境与配置',
@@ -48,6 +81,8 @@ interface Props {
   hasApp: boolean
   /** 当前应用是否开了启动探活（决定步骤条要不要显示第 7 步）。 */
   hasProbe: boolean
+  /** 本次部署走的哪种模式（决定步骤条上该显示哪几步）。 */
+  mode: DeployMode
   /** 探活开关的当前状态（控制台右上角那个按钮）。 */
   probeEnabled: boolean
   /** 点击切换当前应用的启动探活开关。 */
@@ -76,8 +111,12 @@ export default function Console(p: Props) {
   const boxRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
 
-  // 探活是可选步骤：应用里关掉探活时，步骤条就不该出现第 7 步。
-  const steps = p.hasProbe ? STEPS : STEPS.filter((s) => !('probe' in s) || !s.probe)
+  // 步骤条只显示这次流程真实会走的步；探活关掉时再去掉最后一步。
+  const allowed = MODE_STEPS[p.mode] ?? MODE_STEPS.full
+  const labels = MODE_LABEL[p.mode]
+  const steps = STEPS.filter((s) => allowed.includes(s.key) && (p.hasProbe || s.key !== 'probe')).map(
+    (s) => (labels?.[s.key] ? { ...s, label: labels[s.key] } : s),
+  )
 
   // 只有当用户已经在底部时才自动跟随，避免打断向上翻阅
   useEffect(() => {
@@ -100,7 +139,8 @@ export default function Console(p: Props) {
 
   const visible = logs.length > RENDER_LIMIT ? logs.slice(-RENDER_LIMIT) : logs
 
-  const currentIndex = steps.findIndex((s) => s.key === phase)
+  const stepKey = phaseStep(phase, p.mode)
+  const currentIndex = steps.findIndex((s) => s.key === stepKey)
 
   /**
    * 每一步的状态。

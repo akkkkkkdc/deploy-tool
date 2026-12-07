@@ -22,7 +22,16 @@ type Conn struct {
 
 	mu     sync.Mutex
 	closed bool
+	// done 在 Close 时关闭，keepalive 协程据此退出。
+	done chan struct{}
 }
+
+// keepAliveInterval 多久发一次 keepalive。
+//
+// 一次部署里 SSH 通道大部分时间是空闲的（Maven 打包几分钟、探活等应用起来），
+// 而防火墙 / NAT 普遍 60 秒空闲就掐连接 —— 不发 keepalive 的话，
+// 「打包完准备上传」时连接早没了，报错还特别难懂。
+const keepAliveInterval = 30 * time.Second
 
 // HostKeyInfo 主机密钥信息。
 type HostKeyInfo struct {
@@ -74,14 +83,43 @@ func Dial(host string, port int, user, password string, timeout time.Duration,
 		return nil, HostKeyInfo{}, classifyDialError(err, host, port)
 	}
 
-	conn := &Conn{client: client}
+	conn := &Conn{client: client, done: make(chan struct{})}
 	sftpClient, err := sftp.NewClient(client)
 	if err != nil {
 		client.Close()
+		close(conn.done)
 		return nil, HostKeyInfo{}, fmt.Errorf("打开 SFTP 通道失败: %w", err)
 	}
 	conn.sftp = sftpClient
+	conn.startKeepAlive(keepAliveInterval)
 	return conn, seen, nil
+}
+
+// startKeepAlive 定期向服务器发 keepalive 请求，保住长时间空闲的连接。
+//
+// 失败不处理：连接真断了的话，后续的读写操作自己会报错，
+// 这里没必要提前把连接标记成不可用。
+func (c *Conn) startKeepAlive(interval time.Duration) {
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-c.done:
+				return
+			case <-t.C:
+				c.mu.Lock()
+				closed := c.closed
+				c.mu.Unlock()
+				if closed {
+					return
+				}
+				// wantReply=true：服务器不在线时这里会返回错误，
+				// 但我们不据此断开 —— 让真正的业务操作去暴露问题。
+				_, _, _ = c.client.SendRequest("keepalive@openssh.com", true, nil)
+			}
+		}
+	}()
 }
 
 // classifyDialError 把底层错误翻译成用户能看懂的提示。
@@ -106,11 +144,17 @@ func classifyDialError(err error, host string, port int) error {
 // Close 关闭连接。
 func (c *Conn) Close() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.closed {
+		c.mu.Unlock()
 		return nil
 	}
 	c.closed = true
+	c.mu.Unlock()
+
+	// 停掉 keepalive 协程。
+	if c.done != nil {
+		close(c.done)
+	}
 	if c.sftp != nil {
 		_ = c.sftp.Close()
 	}
@@ -121,6 +165,10 @@ func (c *Conn) Close() error {
 }
 
 // Upload 上传本地文件到远程路径，并回调进度。
+//
+// **先写临时文件再原子替换目标**，不直接往目标路径写：
+// 传到一半失败（网络抖、进程被取消）时，直接写会在远端留下一个
+// 半截的 jar —— 下次启动脚本可能就跑这个坏包，而且没有任何报错。
 func (c *Conn) Upload(localPath, remotePath string, progress func(sent, total int64)) error {
 	local, err := os.Open(localPath)
 	if err != nil {
@@ -134,14 +182,16 @@ func (c *Conn) Upload(localPath, remotePath string, progress func(sent, total in
 	}
 	total := info.Size()
 
-	remote, err := c.sftp.Create(remotePath)
+	tmpPath := remotePath + ".dt-tmp"
+	remote, err := c.sftp.Create(tmpPath)
 	if err != nil {
-		return fmt.Errorf("创建远程文件失败 (%s): %w", remotePath, err)
+		return fmt.Errorf("创建远程文件失败 (%s): %w", tmpPath, err)
 	}
-	defer remote.Close()
+	// 失败路径上把半截临时文件清掉，别在远端攒垃圾。
+	cleanupTmp := func() { _ = c.sftp.Remove(tmpPath) }
 
 	var written int64
-	buf := make([]byte, 64*1024)
+	buf := make([]byte, 256*1024)
 	for {
 		n, rerr := local.Read(buf)
 		if n > 0 {
@@ -151,6 +201,8 @@ func (c *Conn) Upload(localPath, remotePath string, progress func(sent, total in
 				progress(written, total)
 			}
 			if werr != nil {
+				_ = remote.Close()
+				cleanupTmp()
 				return fmt.Errorf("写入远程文件失败: %w", werr)
 			}
 		}
@@ -158,7 +210,25 @@ func (c *Conn) Upload(localPath, remotePath string, progress func(sent, total in
 			break
 		}
 		if rerr != nil {
+			_ = remote.Close()
+			cleanupTmp()
 			return fmt.Errorf("读取本地文件失败: %w", rerr)
+		}
+	}
+	// 必须先 Close 再 rename：SFTP 的写入在 Close 时才真正落盘。
+	if err := remote.Close(); err != nil {
+		cleanupTmp()
+		return fmt.Errorf("关闭远程文件失败: %w", err)
+	}
+
+	// 原子替换。个别 SFTP 服务端不允许 rename 覆盖已存在的目标
+	// （用的是 link+unlink 而不是 rename(2)），那就退一步：先删再改名。
+	if err := c.sftp.Rename(tmpPath, remotePath); err != nil {
+		_ = c.sftp.Remove(remotePath)
+		if err2 := c.sftp.Rename(tmpPath, remotePath); err2 != nil {
+			cleanupTmp()
+			return fmt.Errorf("替换远程文件失败 (%s → %s): %v（重试: %w）",
+				tmpPath, remotePath, err, err2)
 		}
 	}
 	return nil

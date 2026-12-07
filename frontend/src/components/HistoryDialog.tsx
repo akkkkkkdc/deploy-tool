@@ -10,18 +10,43 @@ const STATUS: Record<string, { text: string; cls: string }> = {
   cancelled: { text: '已取消', cls: 'badge-warn' },
 }
 
+/** 每页 10 条 —— 部署历史只是留个底，不需要一次铺开。 */
+const PAGE_SIZE = 10
+
 export default function HistoryDialog({ onClose }: { onClose: () => void }) {
   const [rows, setRows] = useState<HistoryItem[]>([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    API.listHistory(100).then(setRows).catch(() => undefined)
-  }, [])
+    let cancelled = false
+    setLoading(true)
+    API.listHistoryPage(page, PAGE_SIZE)
+      .then((p) => {
+        if (cancelled) return
+        setTotal(p.total)
+        setRows(p.items)
+        // 记录被删过、或者页码越界时，这页可能是空的 —— 退回最后一页。
+        const last = Math.max(1, Math.ceil(p.total / PAGE_SIZE))
+        if (page > last) setPage(last)
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [page])
+
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
   return (
-    <Modal title="部署历史" sub={`最近 ${rows.length} 条`} onClose={onClose} wide>
+    <Modal title="部署历史" sub={`共 ${total} 条 · 新的在前`} onClose={onClose} wide>
       {rows.length === 0 ? (
         <div className="log-empty" style={{ padding: '32px 0' }}>
-          还没有部署记录
+          {loading ? '加载中…' : '还没有部署记录'}
         </div>
       ) : (
         <table className="table">
@@ -58,6 +83,28 @@ export default function HistoryDialog({ onClose }: { onClose: () => void }) {
             })}
           </tbody>
         </table>
+      )}
+
+      {total > 0 && (
+        <div className="pager">
+          <span className="pager-info">
+            第 {page} / {totalPages} 页
+          </span>
+          <button
+            className="btn btn-ghost btn-sm"
+            disabled={page <= 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+          >
+            上一页
+          </button>
+          <button
+            className="btn btn-ghost btn-sm"
+            disabled={page >= totalPages}
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+          >
+            下一页
+          </button>
+        </div>
       )}
     </Modal>
   )

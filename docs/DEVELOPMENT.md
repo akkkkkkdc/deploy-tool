@@ -1084,12 +1084,17 @@ v2.9.2 验证过的 9 场景（日志段那条 ls1 场景）。
 
 时序接在 `app.go` 的部署流程上：
 
-- 部署**开始** → `wintask.Reset()`：把上次的绿勾/红叉撤掉，图标恢复应用自己的
-- 部署**结束** → `wintask.Notify(绿勾/红叉)` + 开始闪
-- 部署**被取消** → `StateIdle`：取消不是失败，不给红叉，图标恢复原样
+- 部署**开始** → `wintask.Reset()`：把上次的闪烁停掉
+- 部署**结束** → `wintask.Notify()`：开始闪（成功 / 失败都一样）
+- 部署**被取消** → `StateIdle`：取消不是失败，不闪
+- 用户**点开窗口** → 前端 focus / visibilitychange / 键鼠事件调 `AckTaskbarResult()` 停闪
+  （后台轮询 `GetForegroundWindow` 只是兜底，实机并不可靠）
+
+**不碰窗口图标。** 早先版本会换绿勾 / 红叉再换回去，实机上换回去不可靠，
+图标会永久挂着，所以整套图标绘制 / 替换 / 恢复已经删掉。
 
 状态映射抽成了纯函数 `taskStateFor(status)` 并有单测锁住
-（`success→绿`、`failed→红`、`cancelled→无`）。
+（`success→闪`、`failed→闪`、`cancelled→不闪`）。
 
 ### ③ 踩到的三个坑
 

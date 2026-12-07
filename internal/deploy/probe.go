@@ -13,10 +13,22 @@ import (
 
 // 探活的默认节奏。
 const (
-	// DefaultProbeInterval 两次探活之间的等待间隔。
-	DefaultProbeInterval = 30 * time.Second
-	// DefaultProbeAttempts 最多探活几次。
-	DefaultProbeAttempts = 5
+	// DefaultProbeBudget 探活的总时间预算（默认 3 分钟）。
+	//
+	// **按时间算，不按次数算。** 原因很实际：有的 Spring Boot 项目启动要 2 分钟，
+	// 固定「N 次 × 固定间隔」两头不讨好 ——
+	//   - 间隔短、次数少 → 慢项目还没起来就被判失败；
+	//   - 为了照顾慢项目把间隔拉长 → 快项目明明 5 秒就起来了，用户白等 30 秒才发现。
+	// 改成时间预算 + 递增间隔后，两种都照顾得到（见 probeIntervalAt）。
+	// 个别启动特别慢的应用可以在应用配置里单独调大（ProbeTimeoutSec）。
+	DefaultProbeBudget = 180 * time.Second
+
+	// probeMaxInterval 递增间隔的上限。
+	//
+	// 封顶 20 秒：预算内最后一轮探活与真实就绪时刻最多差一个间隔，
+	// 20 秒是「响应及时」与「别把远端刷太狠」之间比较舒服的平衡点。
+	probeMaxInterval = 20 * time.Second
+
 	// probeLogShow 失败时每个日志文件最多展示多少行。
 	probeLogShow = 80
 	// probeLogScan 一次抓多少行日志用于判定（比展示的多）。
@@ -58,12 +70,40 @@ type ProbeOptions struct {
 	LogSnap LogSnapshot
 	// Port 服务端口（可选）。用户填了就优先用它判定就绪。
 	Port int
-	// Interval 探活间隔，默认 30 秒。
-	Interval time.Duration
-	// MaxAttempts 最多探活几次，默认 5 次。
-	MaxAttempts int
+	// Budget 探活的总时间预算，默认 DefaultProbeBudget（180 秒）。
+	//
+	// 传 0 或负数表示用默认值。个别启动特别慢的应用可以在配置里单独调大。
+	Budget time.Duration
 	// Log 输出探活过程。
 	Log Logger
+}
+
+// probeIntervalAt 第 n 轮（n 从 1 开始）之前该等多久。
+//
+// **前密后疏**：第 1 轮立刻探，之后 2s → 3s → 5s → 8s → 12s，之后一律 20s。
+//
+// 为什么不是固定间隔：
+//   - 启动快的应用（十来秒）能被 2~5 秒的密集轮询很快抓到，不用白等一整个间隔；
+//   - 启动慢的应用（2 分钟）后面 20 秒一轮照样等得到，不会漏；
+//   - 远端负载也低 —— 180 秒预算内总共探十几轮，比原来「5 轮 × 30 秒」多不了几次，
+//     而单轮探活已经优化到只剩 72 次 fork。
+func probeIntervalAt(n int) time.Duration {
+	switch n {
+	case 0:
+		return 0
+	case 1:
+		return 2 * time.Second
+	case 2:
+		return 3 * time.Second
+	case 3:
+		return 5 * time.Second
+	case 4:
+		return 8 * time.Second
+	case 5:
+		return 12 * time.Second
+	default:
+		return probeMaxInterval
+	}
 }
 
 // ProbeResult 探活结论。
@@ -128,6 +168,20 @@ var failureHints = []string{
 	"NoClassDefFoundError",
 }
 
+// fatalHints 出现即可断定「这次启动没戏了」，不必再等预算耗尽。
+//
+// **刻意比 failureHints 严。** 多出来的 "Caused by:" 排除在外：
+// 它只是异常堆栈里的一行，被 catch 住打日志的非致命异常也会出现
+// （Spring 里很常见），拿它提前判失败会误伤那些其实能起来的应用。
+var fatalHints = []string{
+	"APPLICATION FAILED TO START",
+	"Error starting ApplicationContext",
+	"Exception in thread \"main\"",
+	"Address already in use",
+	"OutOfMemoryError",
+	"NoClassDefFoundError",
+}
+
 // Probe 等待应用真正启动起来。
 //
 // 判定按三层，从强到弱：
@@ -141,43 +195,80 @@ var failureHints = []string{
 // 「进程存在」**不算**就绪 —— nohup 一执行进程就有了，但 Spring 上下文
 // 可能还要十几秒才起来，那时端口还没监听。按进程判定等于没探。
 //
-// 节奏：第一次立刻探（应用起得快就不用白等 30 秒），之后每 Interval 一次，
-// 最多 MaxAttempts 次。用户可以在应用配置里关掉探活。
+// 节奏：第一次立刻探，之后按 probeIntervalAt 前密后疏地轮询，
+// 直到 Budget（默认 180 秒）用完。用户可以在应用配置里关掉探活。
+//
+// **不等到预算耗尽的两种情况**（否则明知道失败了还让用户干等）：
+//   - 日志里出现 fatalHints 里的确定性失败特征 → 立刻判失败；
+//   - 进程出现过、之后连续两轮都找不到 → 立刻判失败。
 func Probe(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) ProbeResult {
 	logf := func(level, format string, a ...any) {
 		if opt.Log != nil {
 			opt.Log(level, fmt.Sprintf(format, a...))
 		}
 	}
-	interval := opt.Interval
-	if interval <= 0 {
-		interval = DefaultProbeInterval
-	}
-	maxAttempts := opt.MaxAttempts
-	if maxAttempts <= 0 {
-		maxAttempts = DefaultProbeAttempts
+	budget := opt.Budget
+	if budget <= 0 {
+		budget = DefaultProbeBudget
 	}
 
 	started := time.Now()
+	deadline := started.Add(budget)
 	var res ProbeResult
 
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
+	// seenPID / missedAfterSeen 用来认「进程起来过又退出了」。
+	//
+	// 刻意要求**连续两轮**都找不到才判失败：单轮找不到有可能是
+	// 进程正在 fork/替换的瞬间，一轮就下结论会误伤。
+	seenPID := false
+	missedAfterSeen := 0
+	// probeErrors 探活命令本身执行失败（SSH 抖动）的次数。
+	probeErrors := 0
+
+	for attempt := 1; ; attempt++ {
 		if attempt > 1 {
-			logf("info", "  应用尚未就绪，%s 后进行第 %d/%d 次探活 …", interval, attempt, maxAttempts)
+			wait := probeIntervalAt(attempt - 1)
+			left := time.Until(deadline)
+			if left <= 0 {
+				break
+			}
+			// 剩下的预算不够再等一整轮 —— 等完最后这点时间，再探最后一次。
+			if left < wait {
+				wait = left
+			}
+			logf("info", "  应用尚未就绪，%s 后进行第 %d 次探活（已等 %s / 预算 %s）…",
+				wait.Round(time.Second), attempt,
+				time.Since(started).Round(time.Second), budget)
 			select {
 			case <-ctx.Done():
 				res.Attempts = attempt - 1
 				res.Reason = "探活已取消"
+				res.StartupMs = time.Since(started).Milliseconds()
 				return res
-			case <-time.After(interval):
+			case <-time.After(wait):
 			}
 		} else {
-			logf("info", "  开始探活（最多 %d 次，间隔 %s）…", maxAttempts, interval)
+			logf("info", "  开始探活（最长等待 %s）…", budget)
 		}
 
 		one := probeOnce(conn, opt)
-		res.Attempts = attempt
 		res.PID = one.pid
+		res.LogTail = one.logTail
+		res.Logs = one.logs
+		res.LogFile = one.logFile
+
+		// 命令没跑成（SSH 抖了）—— 这次不算数，既不能当成功也不能当失败。
+		if !one.ran {
+			probeErrors++
+			res.Reason = fmt.Sprintf("探活命令执行失败（SSH 连接异常），已发生 %d 次", probeErrors)
+			logf("warn", "  第 %d 次探活：命令没能执行成功（SSH 连接可能抖了一下），本次不计入判定", attempt)
+			if time.Now().After(deadline) {
+				res.Attempts = attempt
+				break
+			}
+			continue
+		}
+		res.Attempts = attempt
 
 		alive, reason, startupText, source := judge(one)
 		if alive {
@@ -187,7 +278,8 @@ func Probe(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) ProbeResult {
 			res.Source = source
 			res.LogStartupText = startupText
 			res.Port = one.readyPort()
-			logf("ok", "  探活通过（第 %d/%d 次）：%s", attempt, maxAttempts, reason)
+			logf("ok", "  探活通过（第 %d 次，等了 %s）：%s",
+				attempt, time.Since(started).Round(time.Millisecond), reason)
 			if secs := startupSeconds(startupText); secs > 0 {
 				logf("ok", "  应用自身报告的启动耗时：%.1f 秒", secs)
 			} else {
@@ -202,18 +294,61 @@ func Probe(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) ProbeResult {
 		if one.pid > 0 {
 			logf("info", "  应用进程已启动 (PID %d)，%s", one.pid, one.waitingFor())
 		} else {
-			logf("info", "  第 %d/%d 次探活未通过：%s", attempt, maxAttempts, reason)
+			logf("info", "  第 %d 次探活未通过：%s", attempt, reason)
 		}
+
+		// ── 不等到预算耗尽的情况 ──────────────────────────────────────────
+
+		// ① 日志里已经写明启动失败了，再等也是白等。
+		//
+		// 只在**日志快照成功**时才敢这么判：快照失败时探活退化到
+		// 「读最近 600 秒内改过的文件」，里面可能混着上一轮的
+		// APPLICATION FAILED TO START —— 拿它当本次的结论会误报失败。
+		if opt.LogSnap.OK {
+			if hit := findFatalHint(one.logTail); hit != "" {
+				res.Reason = "检测到启动失败：" + hit
+				res.StartupMs = time.Since(started).Milliseconds()
+				logf("err", "  日志里已有明确的失败信息，不再继续等待：%s", hit)
+				return res
+			}
+		}
+
+		// ② 进程出现过、之后连续两轮都找不到 —— 多半是启动时崩了。
+		//
+		// 只有命令**真的跑成了**（one.ran）才算一次「找不到」；
+		// SSH 抖掉的那几轮在上面的分支里已经 continue 掉了，不会走到这里。
+		if one.pid > 0 {
+			seenPID = true
+			missedAfterSeen = 0
+		} else if seenPID {
+			missedAfterSeen++
+			if missedAfterSeen >= 2 {
+				res.Reason = "应用进程启动后又退出了（连续 2 次探活都找不到它）"
+				res.StartupMs = time.Since(started).Milliseconds()
+				logf("err", "  %s，不再继续等待", res.Reason)
+				return res
+			}
+		}
+
+		// ③ 只是可疑、断定不了失败 —— 提示一下，继续等。
 		if hit := findFailureHint(one.logTail); hit != "" {
 			res.Reason = "检测到启动失败：" + hit
-			logf("warn", "  日志里已有明确的失败信息：%s", hit)
+			logf("warn", "  日志里已有可疑的失败信息（尚不能断定，继续等待）：%s", hit)
 		}
-		res.LogTail = one.logTail
-		res.Logs = one.logs
-		res.LogFile = one.logFile
+
+		if time.Now().After(deadline) {
+			break
+		}
 	}
 
 	res.StartupMs = time.Since(started).Milliseconds()
+	// 预算耗尽时把「探活命令压根没跑成」和「应用真的没起来」分开说 ——
+	// 前者要用户去查网络/连接，后者要用户去看应用日志，处理方式完全不同。
+	if res.Attempts == 0 && probeErrors > 0 {
+		res.Reason = fmt.Sprintf("探活命令一次都没执行成功（SSH 连接异常 %d 次）：%s", probeErrors, res.Reason)
+	} else if probeErrors > 0 {
+		res.Reason = fmt.Sprintf("%s（期间有 %d 次探活因 SSH 连接异常没跑成）", res.Reason, probeErrors)
+	}
 	return res
 }
 
@@ -266,8 +401,18 @@ func startupSeconds(text string) float64 {
 
 // findFailureHint 在日志里找启动失败的特征。
 func findFailureHint(lines []string) string {
+	return findHint(lines, failureHints)
+}
+
+// findFatalHint 在日志里找**确定性**的启动失败特征 —— 找到就可以立刻收工。
+func findFatalHint(lines []string) string {
+	return findHint(lines, fatalHints)
+}
+
+// findHint 按顺序扫日志行，返回第一条命中任一特征的行（原样）。
+func findHint(lines []string, hints []string) string {
 	for _, l := range lines {
-		for _, h := range failureHints {
+		for _, h := range hints {
 			if strings.Contains(l, h) {
 				return strings.TrimSpace(l)
 			}
@@ -316,6 +461,12 @@ type probeOnceResult struct {
 	logFile string
 	// logTail 日志内容（本次启动新写出来的部分，所有文件拼起来）。
 	logTail []string
+	// ran 这一轮探活命令**有没有真的执行成功**。
+	//
+	// 必须有它：SSH 命令失败（连接断了 / 通道被重置 / 超时）时拿回的是空输出，
+	// 跟「应用真的没起来」在结构上一模一样。不区分的话，连接抖两下
+	// 就会被判成「进程启动后又退出了」—— 那是误报，比多等一会儿严重得多。
+	ran bool
 }
 
 // responds 这个端口有没有真的回过 HTTP。
@@ -407,7 +558,8 @@ func (r probeOnceResult) notReadyReason() string {
 func probeOnce(conn *sshx.Conn, opt ProbeOptions) probeOnceResult {
 	out, err := conn.ExecCapture(probeCommand(opt))
 	if err != nil && strings.TrimSpace(out) == "" {
-		return probeOnceResult{}
+		// 命令压根没跑成 —— ran 保持 false，调用方不能把它当成「应用没起来」。
+		return probeOnceResult{ran: false}
 	}
 	return parseProbeOutput(out)
 }
@@ -518,6 +670,8 @@ func parseProbeOutput(out string) probeOnceResult {
 	if len(r.logs) > 0 {
 		r.logFile = r.logs[0].File
 	}
+	// 能走到这里说明命令跑成了、输出也解析了 —— ran 置 true。
+	r.ran = true
 	return r
 }
 

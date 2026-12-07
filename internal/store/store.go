@@ -51,7 +51,7 @@ type App struct {
 	// 旧模型把它放在服务器上，一台机器跑多个应用时表达不了，已下沉到应用。
 	ServerPath string `json:"serverPath"`
 	// ProbeEnabled 部署后是否做启动探活（等应用真正起来）。
-	ProbeEnabled bool   `json:"probeEnabled"`
+	ProbeEnabled bool `json:"probeEnabled"`
 	// ProbeURL 健康检查地址（可选）。留空则只用进程探活。
 	ProbeURL string `json:"probeUrl"`
 	// ProbeLog 启动日志文件名（可选，相对远端部署目录）。
@@ -61,10 +61,16 @@ type App struct {
 	// 填了探活就优先按「这个端口有没有开始监听」判定就绪；
 	// 不填则自动从日志声明或进程持有的监听 socket 里找。
 	ProbePort int `json:"probePort"`
-	ServerName string `json:"serverName"`
-	IP         string `json:"ip"`
-	Port       int    `json:"port"`
-	Username   string `json:"username"`
+	// ProbeTimeoutSec 探活的时间预算（秒）。0 = 用默认的 180 秒。
+	//
+	// 探活按**时间预算**而不是次数轮询（间隔前密后疏），所以这个值决定
+	// 「最多等多久」。启动特别慢的应用（Spring Boot 大项目两分钟很常见）
+	// 可以单独调大。
+	ProbeTimeoutSec int    `json:"probeTimeoutSec"`
+	ServerName      string `json:"serverName"`
+	IP              string `json:"ip"`
+	Port            int    `json:"port"`
+	Username        string `json:"username"`
 }
 
 // Settings 全局设置。
@@ -73,6 +79,32 @@ type Settings struct {
 	MavenHome  string `json:"mavenHome"`
 	MavenRepo  string `json:"mavenRepo"`
 	MavenRealm string `json:"mavenRealm"`
+
+	// ── Maven 构建开关 ──────────────────────────────────────────────────
+	//
+	// 默认值见 mavenDefaults —— **不能**一律当 false：
+	// settings 是 key-value 表，老用户库里没有这几个键。
+	MavenIncremental bool `json:"mavenIncremental"` // 增量构建：跳过 clean（默认关）
+	MavenBatch       bool `json:"mavenBatch"`       // -B：去掉 ANSI 颜色与进度条（默认开）
+	// MavenSkipTestCompile 用 -Dmaven.test.skip=true 取代 -DskipTests：
+	// 连测试源码都不编译。**默认关** —— 它和 -DskipTests 并不等价：
+	// 工程里只要有 maven-jar-plugin 的 test-jar goal，或某个模块只有测试代码，
+	// target/test-classes 不存在就会让构建失败（Directory not found）。
+	MavenSkipTestCompile bool `json:"mavenSkipTestCompile"`
+	MavenOffline         bool `json:"mavenOffline"`  // -o：离线，快但缺依赖会直接失败（默认关）
+	MavenParallel        bool `json:"mavenParallel"` // -T 1C：多模块并行（默认关）
+}
+
+// mavenDefaults Maven 构建开关的默认值。
+//
+// 读不到键时用它 —— 老用户库里没有这些键，一律当 false 会让
+// 「批处理模式」「跳过测试编译」这两个本该默认开的优化悄悄失效。
+var mavenDefaults = map[string]bool{
+	"maven_incremental":       false,
+	"maven_batch":             true,
+	"maven_skip_test_compile": false,
+	"maven_offline":           false,
+	"maven_parallel":          false,
 }
 
 // HistoryItem 一条部署历史。
@@ -221,6 +253,7 @@ func (s *Store) migrate() error {
 			probe_url TEXT DEFAULT '',
 			probe_log TEXT DEFAULT '',
 			probe_port INTEGER DEFAULT 0,
+			probe_timeout_sec INTEGER DEFAULT 0,
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 			FOREIGN KEY (server_id) REFERENCES servers(id) ON DELETE CASCADE
 		)`,
@@ -275,6 +308,7 @@ func (s *Store) migrate() error {
 		{"apps", "probe_url", "TEXT DEFAULT ''"},
 		{"apps", "probe_log", "TEXT DEFAULT ''"},
 		{"apps", "probe_port", "INTEGER DEFAULT 0"},
+		{"apps", "probe_timeout_sec", "INTEGER DEFAULT 0"},
 		{"deploy_history", "duration_ms", "INTEGER DEFAULT 0"},
 		{"deploy_history", "startup_ms", "INTEGER DEFAULT 0"},
 	}
@@ -336,12 +370,12 @@ func (s *Store) hasColumn(table, column string) (bool, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var (
-			cid        int
-			name       string
-			ctype      sql.NullString
-			notNull    sql.NullInt64
-			dflt       sql.NullString
-			pk         sql.NullInt64
+			cid     int
+			name    string
+			ctype   sql.NullString
+			notNull sql.NullInt64
+			dflt    sql.NullString
+			pk      sql.NullInt64
 		)
 		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
 			return false, err
@@ -568,6 +602,7 @@ func (s *Store) ListApps() ([]App, error) {
 		COALESCE(a.sh_path,''), COALESCE(a.maven_module,''), COALESCE(a.local_project_path,''),
 		COALESCE(a.script_args,'restart'), COALESCE(a.server_path,''),
 		COALESCE(a.probe_enabled,1), COALESCE(a.probe_url,''), COALESCE(a.probe_log,''), COALESCE(a.probe_port,0),
+		COALESCE(a.probe_timeout_sec,0),
 		s.name, s.ip, s.port, s.username
 		FROM apps a JOIN servers s ON a.server_id = s.id ORDER BY a.id`)
 	if err != nil {
@@ -579,7 +614,7 @@ func (s *Store) ListApps() ([]App, error) {
 		var v App
 		if err := rows.Scan(&v.ID, &v.ServerID, &v.Name, &v.JarName, &v.ShName,
 			&v.ShPath, &v.MavenModule, &v.LocalProjectPath, &v.ScriptArgs, &v.ServerPath,
-			&v.ProbeEnabled, &v.ProbeURL, &v.ProbeLog, &v.ProbePort,
+			&v.ProbeEnabled, &v.ProbeURL, &v.ProbeLog, &v.ProbePort, &v.ProbeTimeoutSec,
 			&v.ServerName, &v.IP, &v.Port, &v.Username); err != nil {
 			return nil, err
 		}
@@ -595,11 +630,12 @@ func (s *Store) GetApp(id int) (App, error) {
 		COALESCE(a.sh_path,''), COALESCE(a.maven_module,''), COALESCE(a.local_project_path,''),
 		COALESCE(a.script_args,'restart'), COALESCE(a.server_path,''),
 		COALESCE(a.probe_enabled,1), COALESCE(a.probe_url,''), COALESCE(a.probe_log,''), COALESCE(a.probe_port,0),
+		COALESCE(a.probe_timeout_sec,0),
 		s.name, s.ip, s.port, s.username
 		FROM apps a JOIN servers s ON a.server_id = s.id WHERE a.id=?`, id).
 		Scan(&v.ID, &v.ServerID, &v.Name, &v.JarName, &v.ShName,
 			&v.ShPath, &v.MavenModule, &v.LocalProjectPath, &v.ScriptArgs, &v.ServerPath,
-			&v.ProbeEnabled, &v.ProbeURL, &v.ProbeLog, &v.ProbePort,
+			&v.ProbeEnabled, &v.ProbeURL, &v.ProbeLog, &v.ProbePort, &v.ProbeTimeoutSec,
 			&v.ServerName, &v.IP, &v.Port, &v.Username)
 	return v, err
 }
@@ -617,16 +653,16 @@ func (s *Store) SaveApp(a App) (int, error) {
 	if a.ID > 0 {
 		_, err := s.db.Exec(`UPDATE apps SET server_id=?, name=?, jar_name=?, sh_name=?,
 			sh_path=?, script_args=?, maven_module=?, local_project_path=?, server_path=?,
-			probe_enabled=?, probe_url=?, probe_log=?, probe_port=? WHERE id=?`,
+			probe_enabled=?, probe_url=?, probe_log=?, probe_port=?, probe_timeout_sec=? WHERE id=?`,
 			a.ServerID, a.Name, a.JarName, a.ShName,
 			args[0], args[1], args[2], args[3], args[4],
-			probe, a.ProbeURL, a.ProbeLog, a.ProbePort, a.ID)
+			probe, a.ProbeURL, a.ProbeLog, a.ProbePort, a.ProbeTimeoutSec, a.ID)
 		return a.ID, err
 	}
-	res, err := s.db.Exec(`INSERT INTO apps (server_id, name, jar_name, sh_name, sh_path, script_args, maven_module, local_project_path, server_path, probe_enabled, probe_url, probe_log, probe_port)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	res, err := s.db.Exec(`INSERT INTO apps (server_id, name, jar_name, sh_name, sh_path, script_args, maven_module, local_project_path, server_path, probe_enabled, probe_url, probe_log, probe_port, probe_timeout_sec)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ServerID, a.Name, a.JarName, a.ShName, args[0], args[1], args[2], args[3], args[4],
-		probe, a.ProbeURL, a.ProbeLog, a.ProbePort)
+		probe, a.ProbeURL, a.ProbeLog, a.ProbePort, a.ProbeTimeoutSec)
 	if err != nil {
 		return 0, err
 	}
@@ -677,21 +713,52 @@ func (s *Store) GetSettings() Settings {
 		_ = s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, k).Scan(&v)
 		return v
 	}
+	// getBool 读一个布尔开关；键不存在或值不合法时退回 mavenDefaults 里的默认值。
+	getBool := func(k string) bool {
+		var v string
+		if err := s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, k).Scan(&v); err != nil {
+			return mavenDefaults[k]
+		}
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
+		default:
+			return mavenDefaults[k]
+		}
+	}
 	return Settings{
-		JDKHome:    get("jdk_home"),
-		MavenHome:  get("maven_home"),
-		MavenRepo:  get("maven_repo"),
-		MavenRealm: get("maven_realm"),
+		JDKHome:              get("jdk_home"),
+		MavenHome:            get("maven_home"),
+		MavenRepo:            get("maven_repo"),
+		MavenRealm:           get("maven_realm"),
+		MavenIncremental:     getBool("maven_incremental"),
+		MavenBatch:           getBool("maven_batch"),
+		MavenSkipTestCompile: getBool("maven_skip_test_compile"),
+		MavenOffline:         getBool("maven_offline"),
+		MavenParallel:        getBool("maven_parallel"),
 	}
 }
 
 // SaveSettings 保存全局设置。
 func (s *Store) SaveSettings(v Settings) error {
+	boolStr := func(b bool) string {
+		if b {
+			return "1"
+		}
+		return "0"
+	}
 	pairs := map[string]string{
-		"jdk_home":    v.JDKHome,
-		"maven_home":  v.MavenHome,
-		"maven_repo":  v.MavenRepo,
-		"maven_realm": v.MavenRealm,
+		"jdk_home":                v.JDKHome,
+		"maven_home":              v.MavenHome,
+		"maven_repo":              v.MavenRepo,
+		"maven_realm":             v.MavenRealm,
+		"maven_incremental":       boolStr(v.MavenIncremental),
+		"maven_batch":             boolStr(v.MavenBatch),
+		"maven_skip_test_compile": boolStr(v.MavenSkipTestCompile),
+		"maven_offline":           boolStr(v.MavenOffline),
+		"maven_parallel":          boolStr(v.MavenParallel),
 	}
 	for k, val := range pairs {
 		if _, err := s.db.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)`, k, val); err != nil {
@@ -703,17 +770,52 @@ func (s *Store) SaveSettings(v Settings) error {
 
 // ─── 部署历史 ────────────────────────────────────────────────────────────────
 
-// ListHistory 返回最近的部署历史。
-func (s *Store) ListHistory(limit int) ([]HistoryItem, error) {
-	if limit <= 0 {
-		limit = 20
+// HistoryPageSize 部署历史每页条数。
+//
+// 部署历史只是个"留个底"的辅助功能，不是主工作区 ——
+// 每页 10 条、翻着看，比一次性铺 100 条省眼得多。
+const HistoryPageSize = 10
+
+// HistoryPage 部署历史的一页。
+type HistoryPage struct {
+	// Items 本页记录（新的在前）。
+	Items []HistoryItem `json:"items"`
+	// Total 全部记录条数（用来算总页数）。
+	Total int `json:"total"`
+	// Page 当前页码，从 1 开始。
+	Page int `json:"page"`
+	// PageSize 每页条数。
+	PageSize int `json:"pageSize"`
+}
+
+// ListHistoryPage 返回部署历史的一页。
+//
+// 排序固定为 **时间倒序**（新的在前），同一秒内多条时用 id 倒序兜底，
+// 保证顺序稳定、翻页不会漏条或重复。
+//
+// 注意：不能只按 id 倒序 —— id 是写入顺序，正常情况下和时间一致，
+// 但老库里可能有手工插入的行（或者时间字段被改过），那时候 id 顺序就不等于时间顺序了。
+//
+// 翻页用 LIMIT + OFFSET，不是把全部记录读进内存再切片 ——
+// 记录多了以后（几千条）后者会明显变慢。
+func (s *Store) ListHistoryPage(page, pageSize int) (HistoryPage, error) {
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = HistoryPageSize
+	}
+	total, err := s.CountHistory()
+	if err != nil {
+		return HistoryPage{}, err
 	}
 	rows, err := s.db.Query(`SELECT id, COALESCE(app_id,0), COALESCE(app_name,''), COALESCE(jar_name,''),
 		COALESCE(server_ip,''), COALESCE(status,''), COALESCE(deployed_at,''),
 		COALESCE(duration_ms,0), COALESCE(startup_ms,0)
-		FROM deploy_history ORDER BY id DESC LIMIT ?`, limit)
+		FROM deploy_history ORDER BY deployed_at DESC, id DESC LIMIT ? OFFSET ?`,
+		pageSize, (page-1)*pageSize)
 	if err != nil {
-		return nil, err
+		return HistoryPage{}, err
 	}
 	defer rows.Close()
 	out := []HistoryItem{}
@@ -721,12 +823,22 @@ func (s *Store) ListHistory(limit int) ([]HistoryItem, error) {
 		var v HistoryItem
 		if err := rows.Scan(&v.ID, &v.AppID, &v.AppName, &v.JarName, &v.ServerIP, &v.Status, &v.DeployedAt,
 			&v.DurationMs, &v.StartupMs); err != nil {
-			return nil, err
+			return HistoryPage{}, err
 		}
 		v.DeployedAt = toLocalTime(v.DeployedAt)
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return HistoryPage{}, err
+	}
+	return HistoryPage{Items: out, Total: total, Page: page, PageSize: pageSize}, nil
+}
+
+// CountHistory 返回部署历史总条数。
+func (s *Store) CountHistory() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM deploy_history`).Scan(&n)
+	return n, err
 }
 
 // toLocalTime 把库里存的时间转成本地时区显示。

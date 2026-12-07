@@ -7,6 +7,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"os"
@@ -28,6 +29,14 @@ var windowClassName = fmt.Sprintf("DeployToolWindow_%d", os.Getpid())
 
 func main() {
 	benchLog("main() 进入")
+
+	// 单实例：双击手抖点出两下时，第二份不要再开一个窗口，
+	// 把已有的那个叫到前台然后自己退出。
+	if !ensureSingleInstance() {
+		benchLog("已有实例在运行，退出")
+		return
+	}
+
 	app := NewApp()
 
 	// 提前显示窗口：WebView2 的 Chromium 浏览器进程拉起需要约 500~900ms（实测，
@@ -44,7 +53,12 @@ func main() {
 		MinWidth:  1024,
 		MinHeight: 640,
 
-		AssetServer: &assetserver.Options{Assets: assets},
+		AssetServer: &assetserver.Options{
+			Assets: assets,
+			// dist 里的 .js/.css 以 .gz 形式嵌入（见 frontend/scripts/gzip-assets.mjs），
+			// 这里在进程内解压后交给 WebView2 —— 响应与压缩前完全一致。
+			Middleware: gzipMiddleware(assets),
+		},
 
 		// 与前端 --bg token 保持一致，避免加载瞬间的白色闪烁
 		BackgroundColour: &options.RGBA{R: 13, G: 17, B: 23, A: 255},
@@ -58,6 +72,12 @@ func main() {
 
 		OnStartup:  app.onStartup,
 		OnShutdown: app.onShutdown,
+
+		// 部署进行中关窗口要拦一下 —— 否则 onShutdown 会把正在跑的部署
+		// 静默杀掉，远端停在中间态，日志也全丢。
+		OnBeforeClose: func(ctx context.Context) bool {
+			return app.ConfirmCloseIfRunning()
+		},
 
 		Bind: []interface{}{app},
 	})

@@ -1,8 +1,10 @@
 import type {
   AppItem,
+  DeployMode,
   Group,
-  HistoryItem,
+  HistoryPage,
   HostKey,
+  JarVersion,
   Server,
   Settings,
 } from './types'
@@ -65,7 +67,9 @@ export const API = {
   getSettings: () => backend().GetSettings() as Promise<Settings>,
   saveSettings: (s: Settings) => backend().SaveSettings(s) as Promise<void>,
 
-  listHistory: (limit = 20) => backend().ListHistory(limit) as Promise<HistoryItem[]>,
+  /** 部署历史分页（新的在前）。pageSize 传 0 用后端默认的每页 10 条。 */
+  listHistoryPage: (page = 1, pageSize = 0) =>
+    backend().ListHistoryPage(page, pageSize) as Promise<HistoryPage>,
   helpText: () => backend().HelpText() as Promise<string>,
   /** 启动脚本模板（已知项已替好，剩下的占位符留给用户填）。 */
   scriptTemplate: (appId: number) => backend().ScriptTemplate(appId) as Promise<string>,
@@ -81,12 +85,23 @@ export const API = {
       fingerprint: string
     }>,
 
-  startDeploy: (appId: number) => backend().StartDeploy(appId) as Promise<void>,
+  startDeploy: (appId: number, mode: DeployMode = 'full', rollbackVersion = '') =>
+    backend().StartDeploy(appId, mode, rollbackVersion) as Promise<void>,
   cancelDeploy: () => backend().CancelDeploy() as Promise<void>,
+  /** 远端历史里的 jar 版本（新的在前）—— 回滚选版本用。 */
+  listJarVersions: (appId: number) =>
+    backend().ListJarVersions(appId) as Promise<JarVersion[]>,
 
   chooseDirectory: (title: string, current: string) =>
     backend().ChooseDirectory(title, current) as Promise<string>,
   revealPath: (path: string) => backend().RevealPath(path) as Promise<void>,
+
+  /**
+   * 用户已经看到窗口了 —— 停掉任务栏闪烁。
+   * 幂等；后端没就绪时静默跳过。
+   */
+  ackTaskbarResult: () =>
+    window.go?.main?.App?.AckTaskbarResult?.() ?? Promise.resolve(),
 }
 
 export function onEvent(name: string, cb: (...data: any[]) => void): () => void {

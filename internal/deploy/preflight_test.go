@@ -68,7 +68,7 @@ func TestPreflightEmptyApp(t *testing.T) {
 	// 清空 PATH，让 LookPath 必然失败 —— 否则测出来的结果取决于跑测试的机器。
 	t.Setenv("PATH", "")
 
-	pf := Preflight(store.App{}, store.Settings{}, "")
+	pf := preflightFull(store.App{}, store.Settings{}, "")
 
 	want := []string{
 		"应用名称为空",
@@ -103,7 +103,7 @@ func TestPreflightNoScriptIsNotAnError(t *testing.T) {
 	proj := makeProject(t)
 	jdk, mvn := makeFakeToolchain(t)
 
-	pf := Preflight(
+	pf := preflightFull(
 		store.App{
 			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
 			JarName: "a.jar", LocalProjectPath: proj, // 故意不填 ShName
@@ -130,7 +130,7 @@ func TestPreflightInvalidToolchainPaths(t *testing.T) {
 	proj := makeProject(t)
 	bad := filepath.Join(t.TempDir(), "not-exist")
 
-	pf := Preflight(
+	pf := preflightFull(
 		store.App{
 			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
 			JarName: "a.jar", ShName: "start.sh", LocalProjectPath: proj,
@@ -164,7 +164,7 @@ func TestPreflightAllConfigured(t *testing.T) {
 	jdk, mvn := makeFakeToolchain(t)
 	repo := t.TempDir()
 
-	pf := Preflight(
+	pf := preflightFull(
 		store.App{
 			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
 			JarName: "a.jar", ShName: "start.sh", LocalProjectPath: proj,
@@ -194,7 +194,7 @@ func TestPreflightAllConfigured(t *testing.T) {
 // TestPreflightMissingPassword 没填密码要报出来。
 func TestPreflightMissingPassword(t *testing.T) {
 	proj := makeProject(t)
-	pf := Preflight(
+	pf := preflightFull(
 		store.App{
 			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
 			JarName: "a.jar", ShName: "start.sh", LocalProjectPath: proj,
@@ -266,7 +266,7 @@ func TestPreflightMavenRepoPaths(t *testing.T) {
 
 	// 上级存在，目录本身不存在 → 警告（Maven 会自己建）
 	repo := filepath.Join(t.TempDir(), "repo")
-	pf := Preflight(app, store.Settings{MavenRepo: repo}, "pw")
+	pf := preflightFull(app, store.Settings{MavenRepo: repo}, "pw")
 	it, ok := hasIssue(pf, "本地仓库目录不存在")
 	if !ok {
 		t.Fatalf("应当报出本地仓库目录不存在，实际有：%s", titlesOf(pf))
@@ -280,7 +280,7 @@ func TestPreflightMavenRepoPaths(t *testing.T) {
 
 	// 上级也不存在 → 错误（Maven 建不出来）
 	repo2 := filepath.Join(t.TempDir(), "no", "such", "repo")
-	pf2 := Preflight(app, store.Settings{MavenRepo: repo2}, "pw")
+	pf2 := preflightFull(app, store.Settings{MavenRepo: repo2}, "pw")
 	it2, ok := hasIssue(pf2, "上级目录不存在")
 	if !ok {
 		t.Fatalf("应当报出上级目录不存在，实际有：%s", titlesOf(pf2))
@@ -305,7 +305,7 @@ func TestPreflightJREInsteadOfJDK(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pf := Preflight(
+	pf := preflightFull(
 		store.App{
 			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
 			JarName: "a.jar", ShName: "start.sh", LocalProjectPath: proj,
@@ -347,5 +347,56 @@ func TestLogPreflightOutput(t *testing.T) {
 	}
 	if !strings.Contains(joined, "→ 在「设置」里改") {
 		t.Errorf("修复指引不对：\n%s", joined)
+	}
+}
+
+// preflightFull 是测试里的便捷封装：现有用例全部是完整部署场景。
+// 只重启 / 回滚这些不碰本地工程的模式，另有用例直接调 Preflight 传 mode。
+func preflightFull(app store.App, s store.Settings, password string) PreflightResult {
+	return Preflight(app, s, password, ModeFull)
+}
+
+// TestPreflightRestartSkipsLocal 只重启 / 回滚不碰本地工程 ——
+// 这时候不该还去挑「本地项目路径不存在」「没有 JDK」的毛病。
+func TestPreflightRestartSkipsLocal(t *testing.T) {
+	t.Setenv("PATH", "")
+
+	for _, mode := range []Mode{ModeRestart, ModeRollback} {
+		pf := Preflight(store.App{
+			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
+			JarName: "a.jar", ShName: "start.sh",
+			// 故意留空 / 留错：本地工程在只重启时根本用不上
+			LocalProjectPath: "",
+		}, store.Settings{}, "pw", mode)
+
+		if pf.Failed() {
+			t.Fatalf("%s 模式不该因为本地工程配置拦下部署，实际：%s", mode, titlesOf(pf))
+		}
+		for _, unwanted := range []string{"本地项目路径", "JDK", "Maven"} {
+			if _, ok := hasIssue(pf, unwanted); ok {
+				t.Errorf("%s 模式不该出现 %q 这一类检查", mode, unwanted)
+			}
+		}
+	}
+}
+
+// TestPreflightUploadStillChecksProject 只上传不打包 ——
+// 本地工程目录必须有（要定位 jar），但 JDK / Maven 用不上，不该拦。
+func TestPreflightUploadStillChecksProject(t *testing.T) {
+	t.Setenv("PATH", "")
+
+	// 本地路径没填 → 必须拦。
+	pf := Preflight(store.App{
+		Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
+		JarName: "a.jar", ShName: "start.sh",
+	}, store.Settings{}, "pw", ModeUpload)
+	if !pf.Failed() {
+		t.Fatal("只上传模式下本地项目路径没填必须拦下 —— 否则定位不到 jar")
+	}
+	if _, ok := hasIssue(pf, "JDK"); ok {
+		t.Error("只上传模式不打包，不该检查 JDK")
+	}
+	if _, ok := hasIssue(pf, "Maven"); ok {
+		t.Error("只上传模式不打包，不该检查 Maven")
 	}
 }

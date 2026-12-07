@@ -1434,6 +1434,22 @@ mark.hit {
   word-break: break-all;
 }
 
+/* 分页条：左边说明，右边翻页按钮 */
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.pager-info {
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+  margin-right: auto;
+}
+
 /* 状态徽标 */
 .badge {
   display: inline-flex;

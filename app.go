@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -247,13 +248,16 @@ func (a *App) SaveSettings(s store.Settings) error {
 	return st.SaveSettings(s)
 }
 
-// ListHistory 返回部署历史。
-func (a *App) ListHistory(limit int) ([]store.HistoryItem, error) {
+// ListHistoryPage 返回部署历史的一页（新的在前）。
+//
+// 每页 10 条 —— 部署历史只是留个底的辅助功能，没必要一次铺开。
+// pageSize 传 0 就用默认的每页 10 条。
+func (a *App) ListHistoryPage(page, pageSize int) (store.HistoryPage, error) {
 	st, err := a.requireStore()
 	if err != nil {
-		return nil, err
+		return store.HistoryPage{}, err
 	}
-	return st.ListHistory(limit)
+	return st.ListHistoryPage(page, pageSize)
 }
 
 // HelpText 返回使用说明（Markdown）。
@@ -441,8 +445,119 @@ type DeployDoneEvent struct {
 	StartupPort int `json:"startupPort"`
 }
 
+// ─── 日志批处理 ──────────────────────────────────────────────────────────────
+//
+// Maven 打包能刷出几千行日志。原来是**一行一个事件**：每行一次 IPC 往返 +
+// 前端一次 setState（还带一次 O(n) 数组复制），几千行下来就是几千次
+// React 提交，界面明显卡。
+//
+// 攒 50ms 发一批：前端提交次数从「几千次」降到「每秒 20 次」，
+// 单批里复制一次数组而不是每行复制一次。
+
+const (
+	// logBatchWindow 攒多久发一批。
+	logBatchWindow = 50 * time.Millisecond
+	// logBatchMax 单批最多多少条 —— 攒够了不等窗口直接发，
+	// 免得一次把前端塞太多。
+	logBatchMax = 400
+)
+
+// logBatcher 把日志事件攒成批发给前端。
+type logBatcher struct {
+	ctx context.Context
+
+	mu    sync.Mutex
+	buf   []DeployLogEvent
+	timer *time.Timer
+}
+
+func newLogBatcher(ctx context.Context) *logBatcher {
+	return &logBatcher{ctx: ctx}
+}
+
+// add 追加一条日志。
+func (b *logBatcher) add(e DeployLogEvent) {
+	b.mu.Lock()
+	b.buf = append(b.buf, e)
+	full := len(b.buf) >= logBatchMax
+	if b.timer == nil && !full {
+		b.timer = time.AfterFunc(logBatchWindow, b.flush)
+	}
+	b.mu.Unlock()
+
+	if full {
+		b.flush()
+	}
+}
+
+// flush 把攒着的日志一次性发出去。
+func (b *logBatcher) flush() {
+	b.mu.Lock()
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	if len(b.buf) == 0 {
+		b.mu.Unlock()
+		return
+	}
+	batch := b.buf
+	b.buf = nil
+	b.mu.Unlock()
+
+	runtime.EventsEmit(b.ctx, "deploy:logs", batch)
+}
+
+// ConfirmCloseIfRunning 部署进行中时关窗口要拦一下。
+//
+// 返回 true = 阻止关闭（Wails OnBeforeClose 的约定）。
+//
+// 以前是 `onShutdown` 里直接 cancel —— 用户点了关闭，正在跑的部署就被静默杀掉，
+// 远端可能停在「jar 传完、脚本跑完、应用没起来」的中间态，日志也全丢了。
+func (a *App) ConfirmCloseIfRunning() bool {
+	a.mu.Lock()
+	running := a.running
+	a.mu.Unlock()
+	if !running {
+		return false
+	}
+
+	// 注意：Wails v2.10.2 的 Windows 实现**完全忽略** MessageDialogOptions.Buttons ——
+	// QuestionDialog 只会弹系统自带的「是/否」（见 calculateMessageDialogFlags），
+	// 返回值也只有 "Yes"/"No"/""。所以按钮含义必须写进正文，
+	// 默认按钮设成「否」—— 手滑按回车不会把部署杀掉。
+	choice, err := runtime.MessageDialog(a.ctx, runtime.MessageDialogOptions{
+		Type:  runtime.QuestionDialog,
+		Title: "部署进行中",
+		Message: "正在部署，关闭窗口会中断这次部署。\n" +
+			"远端可能停在「jar 已上传、脚本已执行」的中间状态。\n\n" +
+			"是（Yes）= 中断并关闭\n" +
+			"否（No）= 继续部署",
+		DefaultButton: "No",
+	})
+	return closePrevented(choice, err)
+}
+
+// closePrevented 把 MessageDialog 的结果映射成「是否阻止关闭窗口」。
+//
+// 只有明确点了「是」才放行；点「否」、按 Esc 关掉对话框、对话框本身出错，
+// 一律阻止 —— 宁可不关，也不能把正在跑的部署静默杀掉。
+//
+// 抽成纯函数是为了能单测：这条链路的返回值是 Wails 内部的字符串，
+// 映射写反了不会有任何编译期或运行期提示。
+func closePrevented(choice string, err error) bool {
+	if err != nil {
+		return true
+	}
+	return choice != "Yes"
+}
+
 // StartDeploy 启动一次部署（异步）。
-func (a *App) StartDeploy(appID int) error {
+//
+// mode 取值：full（默认，完整流程）/ upload（跳过打包）/ restart（只重启）
+// / rollback（回滚到 rollbackVersion 指定的历史 jar）。
+// 传空串按 full 处理。
+func (a *App) StartDeploy(appID int, mode string, rollbackVersion string) error {
 	st, err := a.requireStore()
 	if err != nil {
 		return err
@@ -495,7 +610,11 @@ func (a *App) StartDeploy(appID int) error {
 	a.cancel = cancel
 	a.mu.Unlock()
 
-	runtime.EventsEmit(a.ctx, "deploy:start", map[string]any{"appId": ap.ID, "appName": ap.Name})
+	runtime.EventsEmit(a.ctx, "deploy:start", map[string]any{
+		"appId":   ap.ID,
+		"appName": ap.Name,
+		"mode":    mode,
+	})
 
 	// 部署开始：把上一次的部署结果从任务栏图标上清掉，
 	// 换成应用自己的图标（绿色对勾 / 红色叉只在有结果时出现）。
@@ -503,6 +622,8 @@ func (a *App) StartDeploy(appID int) error {
 
 	// 点击「部署」的时刻 —— 用来算总耗时。
 	startedAt := time.Now()
+
+	batcher := newLogBatcher(a.ctx)
 
 	go func() {
 		defer func() {
@@ -513,13 +634,15 @@ func (a *App) StartDeploy(appID int) error {
 		}()
 
 		result := deploy.Run(ctx, deploy.Options{
-			App:          ap,
-			Password:     password,
-			Settings:     settings,
-			HostKeyCheck: check,
-			OnHostKey:    onHostKey,
+			App:             ap,
+			Password:        password,
+			Settings:        settings,
+			Mode:            deploy.Mode(mode),
+			RollbackVersion: rollbackVersion,
+			HostKeyCheck:    check,
+			OnHostKey:       onHostKey,
 			Log: func(level, text string) {
-				runtime.EventsEmit(a.ctx, "deploy:log", DeployLogEvent{
+				batcher.add(DeployLogEvent{
 					Level: level,
 					Text:  text,
 					TS:    time.Now().Format("15:04:05"),
@@ -540,12 +663,16 @@ func (a *App) StartDeploy(appID int) error {
 		durationMs := time.Since(startedAt).Milliseconds()
 		st.AddHistory(ap.ID, ap.Name, ap.JarName, ap.IP, status, durationMs, result.StartupMs)
 
-		// 部署结束：任务栏图标换成状态色（绿勾 / 红叉）并闪烁，
-		// 用户切到别的窗口时也能一眼看到"成了还是败了"。
+		// 部署结束：任务栏按钮开始闪，用户切到别的窗口时也能知道"跑完了"。
+		// 只闪，不动图标 —— 换图标那条路实机上不可靠，已经整体去掉。
 		if err := wintask.Notify(windowClassName, taskStateFor(status)); err != nil {
-			// 换图标失败不该影响部署结果本身。
-			benchLog("任务栏图标更新失败: %v", err)
+			// 起闪烁失败不该影响部署结果本身。
+			benchLog("任务栏闪烁启动失败: %v", err)
 		}
+
+		// **先**把攒着的日志发完，**再**发结束事件 ——
+		// 否则前端会先收到 done、把「运行中」状态收掉，最后几行日志才到。
+		batcher.flush()
 
 		runtime.EventsEmit(a.ctx, "deploy:done", DeployDoneEvent{
 			OK:            result.OK,
@@ -573,11 +700,60 @@ func (a *App) CancelDeploy() error {
 	return nil
 }
 
+// AckTaskbarResult 用户已经看到窗口了 —— 停掉任务栏闪烁。
+//
+// 前端在窗口拿到焦点、重新可见、或用户有任何键鼠操作时调用。
+// 后台轮询 GetForegroundWindow 只是兜底，实机上并不可靠。幂等。
+func (a *App) AckTaskbarResult() error {
+	return wintask.Ack(windowClassName)
+}
+
+// ListJarVersions 列出某个应用在远端的历史 jar 版本（新的在前）。
+//
+// 回滚界面的数据源。远端没有历史目录或一个版本都没有时返回空切片，
+// 前端据此提示「还没有可回滚的版本」。
+func (a *App) ListJarVersions(appID int) ([]deploy.JarVersion, error) {
+	st, err := a.requireStore()
+	if err != nil {
+		return nil, err
+	}
+	ap, err := st.GetApp(appID)
+	if err != nil {
+		return nil, err
+	}
+	dir := deploy.RemoteDir(ap)
+	if dir == "" {
+		return nil, fmt.Errorf("未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
+	}
+	srv, password, err := st.GetServer(ap.ServerID)
+	if err != nil {
+		return nil, err
+	}
+
+	known, has := st.GetHostKey(srv.IP, srv.Port)
+	check := func(fp string) error {
+		if has && fp != known {
+			return fmt.Errorf("主机密钥指纹不一致：已记录 %s，本次 %s。", known, fp)
+		}
+		return nil
+	}
+
+	conn, _, err := sshx.Dial(srv.IP, srv.Port, srv.Username, password, 15*time.Second, check)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	jarBase := filepath.Base(strings.TrimSpace(ap.JarName))
+	return deploy.ListRemoteJarVersions(conn, dir, jarBase)
+}
+
 // ─── 辅助 ────────────────────────────────────────────────────────────────────
 
-// taskStateFor 把部署状态映射成任务栏图标状态。
+// taskStateFor 把部署状态映射成"要不要闪任务栏"。
 //
-// 取消不算失败 —— 不给红叉，图标恢复原样（StateIdle）。
+// 取消不算失败 —— 不闪（StateIdle）。
+// 成功和失败都只是闪，不再换图标。
 func taskStateFor(status string) wintask.State {
 	switch status {
 	case "success":

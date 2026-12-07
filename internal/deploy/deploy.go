@@ -33,15 +33,15 @@ const (
 	// PhasePrepare 本地项目路径预检（还没开始连服务器）。
 	PhasePrepare = "prepare"
 	PhaseConnect = "connect"
-	PhaseMaven    = "maven"
-	PhaseFindJar  = "find_jar"
-	PhaseUpload   = "upload"
-	PhaseRecord   = "record"
-	PhaseVerify   = "verify"
-	PhaseScript   = "script"
+	PhaseMaven   = "maven"
+	PhaseFindJar = "find_jar"
+	PhaseUpload  = "upload"
+	PhaseRecord  = "record"
+	PhaseVerify  = "verify"
+	PhaseScript  = "script"
 	// PhaseProbe 启动探活：等应用真正起来。
-	PhaseProbe = "probe"
-	PhaseDone  = "done"
+	PhaseProbe  = "probe"
+	PhaseDone   = "done"
 	PhaseFailed = "failed"
 )
 
@@ -51,11 +51,67 @@ type Logger func(level, text string)
 // Progress 上报进度百分比与当前阶段。
 type Progress func(pct int, phase string)
 
+// Mode 一次部署走哪条路径。
+type Mode string
+
+const (
+	// ModeFull 完整流程：打包 → 上传 → 启动 → 探活。
+	ModeFull Mode = "full"
+	// ModeUpload 跳过打包，直接把本地 target/ 里现有的 jar 传上去再启动。
+	//
+	// 改了配置文件、只调了启动参数，或者 jar 已经在 IDEA 里打好时用 ——
+	// 不用为了重启一次又跑一遍几分钟的 mvn clean package。
+	ModeUpload Mode = "upload"
+	// ModeRestart 不打包也不上传，直接执行启动脚本 + 探活。
+	//
+	// 应用挂了想重启一下、或者只改了远端的启动脚本时用。
+	ModeRestart Mode = "restart"
+	// ModeRollback 把远端历史里的某个 jar 换回去，再启动 + 探活。
+	ModeRollback Mode = "rollback"
+)
+
+// jarHistoryDir 远端存放历史 jar 的目录（相对部署目录）。
+const jarHistoryDir = ".dt-history"
+
+// jarHistoryKeep 远端最多保留多少个历史 jar。
+const jarHistoryKeep = 5
+
+// RemoteDir 返回这个应用在远端的部署目录。
+//
+// 优先用脚本目录，没填就用该应用的远端部署目录；两者都空返回空串
+// （调用方据此报错——空目录意味着 jar 会被传到根目录，必须挡住）。
+func RemoteDir(app store.App) string {
+	dir := app.ShPath
+	if strings.TrimSpace(dir) == "" {
+		dir = app.ServerPath
+	}
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	return strings.ReplaceAll(dir, "\\", "/")
+}
+
+// JarVersion 远端历史里的一个 jar 版本。
+type JarVersion struct {
+	// File 文件名（相对 jarHistoryDir）。
+	File string `json:"file"`
+	// MtimeUnix 修改时间（epoch 秒）。
+	MtimeUnix int64 `json:"mtimeUnix"`
+	// Size 字节数。
+	Size int64 `json:"size"`
+}
+
 // Options 一次部署的全部输入。
 type Options struct {
 	App      store.App
 	Password string
 	Settings store.Settings
+
+	// Mode 走哪条路径；空串按 ModeFull 处理。
+	Mode Mode
+	// RollbackVersion Mode 为 rollback 时要换回去的历史 jar 文件名。
+	RollbackVersion string
 
 	// HostKeyCheck 校验主机密钥，返回错误表示拒绝连接。
 	HostKeyCheck func(fingerprint string) error
@@ -95,10 +151,23 @@ func Run(ctx context.Context, opt Options) Result {
 	}
 	// curPhase 记录当前走到了哪一步。失败时一并返回，
 	// 前端才能把步骤条上对应的那一步标红（而不是整条重置）。
+	//
+	// lastPct 记住出事那一步的进度值：失败时进度条**停在**这里，
+	// 不推到 100% —— 推满的红色进度条看起来像「跑完了」。
 	curPhase := PhaseConnect
+	curPct := 0
 	baseProgress := progress
 	progress = func(pct int, phase string) {
+		if phase == PhaseFailed {
+			// pct < 0 是 fail()/cancelled() 发来的「停在当前进度」信号。
+			if pct < 0 {
+				pct = curPct
+			}
+			baseProgress(pct, PhaseFailed)
+			return
+		}
 		curPhase = phase
+		curPct = pct
 		baseProgress(pct, phase)
 	}
 
@@ -111,15 +180,34 @@ func Run(ctx context.Context, opt Options) Result {
 		app.Port = 22
 	}
 
+	mode := opt.Mode
+	if mode == "" {
+		mode = ModeFull
+	}
+	// needsBuild 只在完整部署时才打包；needsLocalJar 表示要用本地的 jar。
+	needsBuild := mode == ModeFull
+	needsLocalJar := mode == ModeFull || mode == ModeUpload
+
 	logf := func(level, format string, a ...any) {
 		log(level, fmt.Sprintf(format, a...))
 	}
 
-	// 步骤总数：开了启动探活就多一步。
-	totalSteps := 6
-	if app.ProbeEnabled {
-		totalSteps = 7
+	// 步骤总数按**实际会走的步数**算 —— 只重启时不该显示「[3/7]」。
+	totalSteps := 3 // 记录 / 校验 / 启动
+	if needsBuild {
+		totalSteps++
 	}
+	if needsLocalJar {
+		totalSteps += 2 // 定位 + 上传
+	}
+	if mode == ModeRollback {
+		totalSteps++
+	}
+	if app.ProbeEnabled {
+		totalSteps++
+	}
+	step := 0
+	next := func() int { step++; return step }
 
 	// ── 1. 环境预检 ────────────────────────────────────────────────────────
 	//
@@ -129,15 +217,88 @@ func Run(ctx context.Context, opt Options) Result {
 	// 「SSH 连接失败：… 目标计算机积极拒绝」—— 跟"你 JDK 没配"八竿子打不着；
 	// 而且一次只报一个问题，用户得改一个、部署一次、又报一个。
 	progress(0, PhasePrepare)
-	pf := Preflight(app, opt.Settings, opt.Password)
+	pf := Preflight(app, opt.Settings, opt.Password, mode)
 	LogPreflight(log, pf)
 	if pf.Failed() {
 		return fail(log, progress, curPhase,
 			"环境预检未通过：%d 项必须先修正（详见上方清单），改完重新点「部署」即可", pf.Errs)
 	}
 
-	// ── 2. 建立 SSH 连接 ───────────────────────────────────────────────────
-	progress(5, PhaseConnect)
+	// ── 2. Maven 打包（只有完整部署才走） ─────────────────────────────────
+	//
+	// SSH 连接**故意推迟到上传前**再建（见下面第 4 步）。
+	// Maven 打包可能跑好几分钟，这期间 SSH 通道完全空闲，
+	// 防火墙 / NAT 普遍 60 秒空闲就掐连接 —— 先连上再干等，
+	// 除了白占一条连接，还会在「准备上传」时莫名其妙报错。
+	if needsBuild {
+		if err := ctx.Err(); err != nil {
+			return cancelled(log, progress, curPhase)
+		}
+		progress(12, PhaseMaven)
+		logf("info", "[%d/%d] Maven 打包中（%s）…", next(), totalSteps, mavenModeDesc(opt.Settings))
+
+		cmd, err := buildMavenCmd(ctx, opt.Settings, app.MavenModule)
+		if err != nil {
+			return fail(log, progress, curPhase, "%s", err.Error())
+		}
+		cmd.Dir = projectPath
+		cmd.Env = mavenEnv(os.Environ(), opt.Settings.JDKHome)
+
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			return fail(log, progress, curPhase, "创建 Maven 输出管道失败: %v", err)
+		}
+		cmd.Stderr = cmd.Stdout
+		if err := cmd.Start(); err != nil {
+			return fail(log, progress, curPhase, "启动 Maven 失败: %v（请检查全局设置里的 Maven 路径）", err)
+		}
+
+		scan := bufio.NewScanner(stdout)
+		scan.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scan.Scan() {
+			if ctx.Err() != nil {
+				_ = cmd.Process.Kill()
+				return cancelled(log, progress, curPhase)
+			}
+			line := strings.TrimRight(scan.Text(), "\r")
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			logf("cmd", "  %s", line)
+		}
+		waitErr := cmd.Wait()
+		if ctx.Err() != nil {
+			return cancelled(log, progress, curPhase)
+		}
+		if waitErr != nil {
+			return fail(log, progress, curPhase, "Maven 打包失败（退出码 %v）", waitErr)
+		}
+		logf("ok", "[%d/%d] Maven 打包完成", step, totalSteps)
+	}
+
+	// ── 3. 定位 Jar ────────────────────────────────────────────────────────
+	var jarPath string
+	jarBase := filepath.Base(strings.TrimSpace(app.JarName))
+	if needsLocalJar {
+		progress(32, PhaseFindJar)
+		p, err := findJar(projectPath, app.JarName)
+		if err != nil {
+			return fail(log, progress, curPhase, "%s", err.Error())
+		}
+		jarPath = p
+		jarBase = filepath.Base(jarPath)
+		logf("info", "[%d/%d] 找到 Jar：%s", next(), totalSteps, jarPath)
+	}
+
+	// ── 4. 建立 SSH 连接 ───────────────────────────────────────────────────
+	//
+	// 放在这里而不是最开始：Maven 打包期间连接是纯空闲的，
+	// 防火墙 / NAT 很容易把它掐掉。放到上传前再建，
+	// 连接建好立刻就要用，中间不隔空闲期（之后还有 keepalive 兜底）。
+	if err := ctx.Err(); err != nil {
+		return cancelled(log, progress, curPhase)
+	}
+	progress(40, PhaseConnect)
 	logf("info", "正在连接 %s:%d ...", app.IP, app.Port)
 
 	conn, hostKey, err := sshx.Dial(app.IP, app.Port, app.Username, opt.Password,
@@ -161,101 +322,63 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 	}
 
-	// ── 3. Maven 打包 ─────────────────────────────────────────────────────
+	// ── 5. 上传 / 回滚 ─────────────────────────────────────────────────────
 	if err := ctx.Err(); err != nil {
 		return cancelled(log, progress, curPhase)
 	}
-	progress(12, PhaseMaven)
-	logf("info", "[1/%d] Maven 打包中 ...", totalSteps)
-
-	cmd, err := buildMavenCmd(ctx, opt.Settings, app.MavenModule)
-	if err != nil {
-		return fail(log, progress, curPhase, "%s", err.Error())
-	}
-	cmd.Dir = projectPath
-	cmd.Env = mavenEnv(os.Environ(), opt.Settings.JDKHome)
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return fail(log, progress, curPhase, "创建 Maven 输出管道失败: %v", err)
-	}
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
-		return fail(log, progress, curPhase, "启动 Maven 失败: %v（请检查全局设置里的 Maven 路径）", err)
-	}
-
-	scan := bufio.NewScanner(stdout)
-	scan.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for scan.Scan() {
-		if ctx.Err() != nil {
-			_ = cmd.Process.Kill()
-			return cancelled(log, progress, curPhase)
-		}
-		line := strings.TrimRight(scan.Text(), "\r")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		logf("cmd", "  %s", line)
-	}
-	waitErr := cmd.Wait()
-	if ctx.Err() != nil {
-		return cancelled(log, progress, curPhase)
-	}
-	if waitErr != nil {
-		return fail(log, progress, curPhase, "Maven 打包失败（退出码 %v）", waitErr)
-	}
-	logf("ok", "[1/%d] Maven 打包完成", totalSteps)
-
-	// ── 4. 定位 Jar ────────────────────────────────────────────────────────
-	progress(32, PhaseFindJar)
-	jarPath, err := findJar(projectPath, app.JarName)
-	if err != nil {
-		return fail(log, progress, curPhase, "%s", err.Error())
-	}
-	jarBase := filepath.Base(jarPath)
-	logf("info", "[2/%d] 找到 Jar：%s", totalSteps, jarPath)
-
-	// ── 5. 上传 ────────────────────────────────────────────────────────────
-	if err := ctx.Err(); err != nil {
-		return cancelled(log, progress, curPhase)
-	}
-	progress(45, PhaseUpload)
 	// 远端目录现在属于**应用**：优先用脚本目录，没填就用该应用的远端部署目录。
 	// 两者都空意味着 Jar 会被传到根目录，必须挡住。
-	scriptDir := app.ShPath
-	if strings.TrimSpace(scriptDir) == "" {
-		scriptDir = app.ServerPath
-	}
-	scriptDir = strings.TrimSpace(scriptDir)
+	scriptDir := RemoteDir(app)
 	if scriptDir == "" {
 		return fail(log, progress, curPhase,
 			"未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
 	}
-	scriptDir = strings.ReplaceAll(scriptDir, "\\", "/")
 	remoteJar := scriptDir + "/" + jarBase
 
-	jarInfo, err := os.Stat(jarPath)
-	if err != nil {
-		return fail(log, progress, curPhase, "读取 Jar 信息失败: %v", err)
-	}
-	logf("info", "[3/%d] 上传 Jar（%s）到 %s ...", totalSteps, humanSize(jarInfo.Size()), remoteJar)
+	switch {
+	case mode == ModeRollback:
+		progress(45, PhaseUpload)
+		if err := restoreRemoteJar(conn, scriptDir, jarBase, opt.RollbackVersion); err != nil {
+			return fail(log, progress, curPhase, "回滚失败：%v", err)
+		}
+		logf("ok", "[%d/%d] 已回滚到历史版本 %s", next(), totalSteps, opt.RollbackVersion)
 
-	lastPct := -1
-	err = conn.Upload(jarPath, remoteJar, func(sent, total int64) {
-		if total <= 0 {
-			return
+	case needsLocalJar:
+		progress(45, PhaseUpload)
+		jarInfo, err := os.Stat(jarPath)
+		if err != nil {
+			return fail(log, progress, curPhase, "读取 Jar 信息失败: %v", err)
 		}
-		pct := int(float64(sent) / float64(total) * 100)
-		if pct/5 != lastPct/5 {
-			lastPct = pct
-			progress(45+pct/4, PhaseUpload)
-			logf("cmd", "  上传进度 %d%% (%s / %s)", pct, humanSize(sent), humanSize(total))
+		// 覆盖之前先把远端现有的 jar 存一份进历史 —— 回滚全靠它。
+		// 存不上不影响部署继续，只是回滚时会少一个版本。
+		if err := archiveRemoteJar(conn, scriptDir, jarBase); err != nil {
+			logf("warn", "  备份远端旧 jar 失败（不影响部署继续，回滚会少一个版本）：%v", err)
 		}
-	})
-	if err != nil {
-		return fail(log, progress, curPhase, "%s", err.Error())
+		logf("info", "[%d/%d] 上传 Jar（%s）到 %s ...", next(), totalSteps, humanSize(jarInfo.Size()), remoteJar)
+
+		lastPct := -1
+		err = conn.Upload(jarPath, remoteJar, func(sent, total int64) {
+			if total <= 0 {
+				return
+			}
+			pct := int(float64(sent) / float64(total) * 100)
+			// 每 10% 报一次：原来 5% 会在小 jar 上刷出 20 条进度日志，
+			// 真正有用的是「大概传到哪了」，10 条足够。
+			if pct/10 != lastPct/10 {
+				lastPct = pct
+				progress(45+pct/4, PhaseUpload)
+				logf("cmd", "  上传进度 %d%% (%s / %s)", pct, humanSize(sent), humanSize(total))
+			}
+		})
+		if err != nil {
+			return fail(log, progress, curPhase, "%s", err.Error())
+		}
+		logf("ok", "[%d/%d] Jar 上传完成", step, totalSteps)
+
+	default:
+		// 只重启：远端什么都不用动。
+		logf("info", "只重启模式：跳过打包与上传，直接执行启动脚本")
 	}
-	logf("ok", "[3/%d] Jar 上传完成", totalSteps)
 
 	// ── 6. 生成远程部署记录 ────────────────────────────────────────────────
 	progress(60, PhaseRecord)
@@ -275,16 +398,16 @@ func Run(ctx context.Context, opt Options) Result {
 	if err := conn.WriteFile(scriptDir+"/deploy.txt", record); err != nil {
 		logf("warn", "写入远程部署记录失败（不影响部署继续）：%v", err)
 	} else {
-		logf("ok", "[4/%d] 部署记录已生成", totalSteps)
+		logf("ok", "[%d/%d] 部署记录已生成", next(), totalSteps)
 	}
 
 	// ── 7. 校验远程文件 ────────────────────────────────────────────────────
 	progress(75, PhaseVerify)
 	out, err := conn.ExecCapture(fmt.Sprintf("ls -lh %s", shQuote(remoteJar)))
 	if err != nil || strings.TrimSpace(out) == "" {
-		logf("warn", "[5/%d] 远程文件校验未通过（%v）", totalSteps, err)
+		logf("warn", "[%d/%d] 远程文件校验未通过（%v）", next(), totalSteps, err)
 	} else {
-		logf("ok", "[5/%d] 服务器文件确认：%s", totalSteps, strings.TrimSpace(out))
+		logf("ok", "[%d/%d] 服务器文件确认：%s", step, totalSteps, strings.TrimSpace(out))
 	}
 
 	// ── 8. 启动 ────────────────────────────────────────────────────────────
@@ -299,10 +422,10 @@ func Run(ctx context.Context, opt Options) Result {
 	shName := strings.TrimSpace(app.ShName)
 	var scriptCmd string
 	if shName == "" {
-		logf("info", "[6/%d] 未配置启动脚本，使用默认启动：%s", totalSteps, DefaultStartDesc(jarBase))
+		logf("info", "[%d/%d] 未配置启动脚本，使用默认启动：%s", next(), totalSteps, DefaultStartDesc(jarBase))
 		scriptCmd = defaultStartCmd(scriptDir, jarBase)
 	} else {
-		logf("info", "[6/%d] 执行 %s %s ...", totalSteps, shName, scriptArgs)
+		logf("info", "[%d/%d] 执行 %s %s ...", step, totalSteps, shName, scriptArgs)
 		scriptCmd = fmt.Sprintf("cd %s && sh %s %s", shQuote(scriptDir), shQuote(shName), shQuote(scriptArgs))
 	}
 	fullCmd := fmt.Sprintf("bash -lc %s", shQuote(scriptCmd))
@@ -333,7 +456,7 @@ func Run(ctx context.Context, opt Options) Result {
 	if runErr != nil {
 		logf("warn", "启动命令返回：%v", runErr)
 	}
-	logf("ok", "[6/%d] 启动命令执行完成", totalSteps)
+	logf("ok", "[%d/%d] 启动命令执行完成", step, totalSteps)
 
 	// ── 9. 启动探活 ────────────────────────────────────────────────────────
 	//
@@ -350,8 +473,9 @@ func Run(ctx context.Context, opt Options) Result {
 		return cancelled(log, progress, curPhase)
 	}
 	progress(95, PhaseProbe)
-	logf("info", "[7/%d] 等待应用启动（探活中）...", totalSteps)
+	logf("info", "[%d/%d] 等待应用启动（探活中）...", next(), totalSteps)
 
+	budget := probeBudget(app.ProbeTimeoutSec)
 	pr := Probe(ctx, conn, ProbeOptions{
 		Dir:     scriptDir,
 		JarName: jarBase,
@@ -359,17 +483,18 @@ func Run(ctx context.Context, opt Options) Result {
 		LogFile: app.ProbeLog,
 		LogSnap: logSnap,
 		Port:    app.ProbePort,
+		Budget:  budget,
 		Log:     log,
 	})
 	if !pr.Alive {
 		showProbeLogs(log, pr, scriptDir)
 		return fail(log, progress, PhaseProbe,
-			"应用在 %d 次探活后仍未启动：%s（间隔 %s，最长等待约 %s）",
-			pr.Attempts, pr.Reason, DefaultProbeInterval,
-			time.Duration(pr.Attempts)*DefaultProbeInterval)
+			"等了 %s（探活 %d 次，预算 %s）应用仍未启动：%s",
+			(time.Duration(pr.StartupMs) * time.Millisecond).Round(time.Second),
+			pr.Attempts, budget, pr.Reason)
 	}
 
-	logf("ok", "[7/%d] 应用已启动，探活耗时 %.1f 秒", totalSteps, float64(pr.StartupMs)/1000)
+	logf("ok", "[%d/%d] 应用已启动，探活耗时 %.1f 秒", step, totalSteps, float64(pr.StartupMs)/1000)
 	if pr.LogStartupText != "" {
 		logf("ok", "  应用自报的启动耗时：%s", pr.LogStartupText)
 	}
@@ -379,10 +504,14 @@ func Run(ctx context.Context, opt Options) Result {
 	return Result{OK: true, Phase: PhaseDone, StartupMs: pr.StartupMs, StartupSource: pr.Source, StartupPort: pr.Port}
 }
 
+// fail 收尾一次失败的部署。
+//
+// 进度条发 -1：Run 里的 progress 包装会把它换回「出事那一步」的进度值，
+// 而不是 100%。推满的红色进度条看起来像「跑完了」，会误导人。
 func fail(log Logger, progress Progress, phase, format string, a ...any) Result {
 	msg := fmt.Sprintf(format, a...)
 	log("err", msg)
-	progress(100, PhaseFailed)
+	progress(-1, PhaseFailed)
 	return Result{OK: false, Err: msg, Phase: phase}
 }
 
@@ -424,11 +553,69 @@ func showProbeLogs(log Logger, pr ProbeResult, dir string) {
 
 func cancelled(log Logger, progress Progress, phase string) Result {
 	log("warn", "部署已取消")
-	progress(100, PhaseFailed)
+	progress(-1, PhaseFailed)
 	return Result{OK: false, Err: "部署已取消", Phase: phase}
 }
 
+// probeBudget 把应用配置里的「探活超时秒数」换算成探活的时间预算。
+//
+// 0 / 负数 / 明显离谱的值（超过 1 小时，多半是手滑）都退回默认值。
+func probeBudget(sec int) time.Duration {
+	if sec <= 0 || sec > 3600 {
+		return DefaultProbeBudget
+	}
+	return time.Duration(sec) * time.Second
+}
+
 // ─── Maven ───────────────────────────────────────────────────────────────────
+
+// mavenArgs 拼出 Maven 的参数。
+//
+// 开关的默认值见 store.mavenDefaults —— 这里只管按开关拼。
+func mavenArgs(s store.Settings, module string) []string {
+	var args []string
+	if s.MavenBatch {
+		// 批处理模式：去掉 ANSI 颜色码和进度条。日志干净，传输量也小一大截。
+		args = append(args, "-B")
+	}
+	if s.MavenOffline {
+		args = append(args, "-o")
+	}
+	if s.MavenParallel {
+		args = append(args, "-T", "1C")
+	}
+	if !s.MavenIncremental {
+		args = append(args, "clean")
+	}
+	args = append(args, "package")
+	if s.MavenSkipTestCompile {
+		// 比 -DskipTests 更彻底：连测试源码都不编译。
+		//
+		// **默认关**，因为两者并不等价 —— 工程里只要有 maven-jar-plugin 的
+		// test-jar goal，或者某个模块只有测试代码，target/test-classes 不存在
+		// 就会让构建直接失败（Directory target/test-classes not found）。
+		// 确认自己的工程不产出 test-jar 的用户可以在设置里打开。
+		args = append(args, "-Dmaven.test.skip=true")
+	} else {
+		args = append(args, "-DskipTests")
+	}
+	if strings.TrimSpace(s.MavenRepo) != "" {
+		args = append(args, "-Dmaven.repo.local="+s.MavenRepo)
+	}
+	if strings.TrimSpace(module) != "" {
+		args = append(args, "-pl", module, "-am")
+	}
+	return args
+}
+
+// mavenModeDesc 把当前生效的构建模式说成一句话，写进部署日志 ——
+// 用户出问题排查时能一眼看出这次是增量还是全量。
+func mavenModeDesc(s store.Settings) string {
+	if s.MavenIncremental {
+		return "增量构建（跳过 clean）"
+	}
+	return "全量构建（clean）"
+}
 
 // buildMavenCmd 拼出 mvn 命令。
 //
@@ -448,13 +635,7 @@ func buildMavenCmd(ctx context.Context, s store.Settings, module string) (*exec.
 		exe = "mvn"
 	}
 
-	args := []string{"clean", "package", "-DskipTests"}
-	if strings.TrimSpace(s.MavenRepo) != "" {
-		args = append(args, "-Dmaven.repo.local="+s.MavenRepo)
-	}
-	if strings.TrimSpace(module) != "" {
-		args = append(args, "-pl", module, "-am")
-	}
+	args := mavenArgs(s, module)
 
 	if runtime.GOOS == "windows" {
 		lower := strings.ToLower(exe)

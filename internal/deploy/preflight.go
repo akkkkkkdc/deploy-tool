@@ -57,8 +57,16 @@ func (r PreflightResult) Failed() bool { return r.Errs > 0 }
 //
 // 原则：**空配置不等于错误**。JDK / Maven 路径留空是合法的（用系统 PATH 里的），
 // 只有"配了但路径无效"或者"系统 PATH 里也找不到"才是硬错误。
-func Preflight(app store.App, s store.Settings, password string) PreflightResult {
+//
+// mode 决定查什么：只重启 / 回滚根本不碰本地工程，
+// 这时候还去挑「本地项目路径不存在」的毛病就是纯添乱。
+func Preflight(app store.App, s store.Settings, password string, mode Mode) PreflightResult {
 	var res PreflightResult
+
+	// needsLocal 这次会用到本地工程（打包或定位 jar）。
+	needsLocal := mode == "" || mode == ModeFull || mode == ModeUpload
+	// needsBuild 这次真的会跑 Maven。
+	needsBuild := mode == "" || mode == ModeFull
 
 	add := func(level, title, detail, fix string) {
 		res.Issues = append(res.Issues, Issue{Level: level, Title: title, Detail: detail, Fix: fix})
@@ -102,6 +110,11 @@ func Preflight(app store.App, s store.Settings, password string) PreflightResult
 			"想自己控制 start / stop / status 就填「启动脚本」；顶栏的「脚本模板」按钮里有一份带说明的参考")
 	}
 
+	if !needsLocal {
+		// 只重启 / 回滚不碰本地工程，剩下的检查全都不用做。
+		return res
+	}
+
 	// ── 2. 本地项目路径 ──────────────────────────────────────────────────
 	proj := strings.TrimSpace(app.LocalProjectPath)
 	switch {
@@ -125,6 +138,11 @@ func Preflight(app store.App, s store.Settings, password string) PreflightResult
 				add(LevelOk, "本地项目路径可用", "："+proj, "")
 			}
 		}
+	}
+
+	if !needsBuild {
+		// 只上传不打包 —— 本地工程目录有了就够，JDK / Maven 用不上。
+		return res
 	}
 
 	// ── 3. JDK ───────────────────────────────────────────────────────────

@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { API, errText, onEvent } from './api'
 import type {
   AppItem,
+  DeployMode,
   DialogState,
   Group,
   HistoryItem,
+  JarVersion,
   LogLine,
   Selection,
   Server,
@@ -27,6 +29,7 @@ import {
   IconHelp,
   IconLayers,
   IconPackage,
+  IconPlug,
   IconRocket,
   IconServer,
   IconSettings,
@@ -42,6 +45,19 @@ const SIDEBAR_MAX = 620
 const SIDEBAR_DEFAULT = 340
 const LOG_CAP = 3000
 
+/** 字节数格式化成「12.3 MB」。回滚确认框里要显示历史 jar 有多大。 */
+function fmtBytes(n: number): string {
+  if (!n || n < 1024) return `${n || 0} B`
+  const units = ['KB', 'MB', 'GB']
+  let v = n / 1024
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024
+    i++
+  }
+  return `${v.toFixed(1)} ${units[i]}`
+}
+
 export default function App() {
   const [booted, setBooted] = useState(false)
   const [servers, setServers] = useState<Server[]>([])
@@ -52,8 +68,14 @@ export default function App() {
     mavenHome: '',
     mavenRepo: '',
     mavenRealm: '',
+    mavenIncremental: false,
+    mavenBatch: true,
+    mavenSkipTestCompile: false,
+    mavenOffline: false,
+    mavenParallel: false,
   })
-  const [history, setHistory] = useState<HistoryItem[]>([])
+  // 状态栏右下角只显示"上一次部署了什么"，不需要整张历史表。
+  const [lastHistory, setLastHistory] = useState<HistoryItem | null>(null)
   const [selection, setSelection] = useState<Selection>(null)
   const [query, setQuery] = useState('')
   const [dialog, setDialog] = useState<DialogState>(null)
@@ -61,6 +83,8 @@ export default function App() {
 
   const [logs, setLogs] = useState<LogLine[]>([])
   const [pct, setPct] = useState(0)
+  /** 本次部署走的哪种模式 —— 决定步骤条上显示哪几步。 */
+  const [deployMode, setDeployMode] = useState<DeployMode>('full')
   // phase：当前处在哪个步骤（maven / upload / ...）
   // phaseState：整体状态（idle 空闲 / running 进行中 / done 已完成 / failed 失败）
   // 两者分开，是为了让「部署结束后步骤条保持全绿」而不是重置成未开始。
@@ -105,13 +129,13 @@ export default function App() {
         API.listApps(),
         API.listGroups(),
         API.getSettings(),
-        API.listHistory(12),
+        API.listHistoryPage(1, 1),
       ])
       setServers(s)
       setApps(a)
       setGroups(g)
       setSettings(st)
-      setHistory(h)
+      setLastHistory(h.items[0] ?? null)
     } catch (e) {
       setStatus(errText(e))
     }
@@ -158,27 +182,73 @@ export default function App() {
     }
   }, [reload])
 
+  // ── 任务栏闪烁确认 ─────────────────────────────────────────────────────────
+  //
+  // 部署结束后任务栏按钮会一直闪，等用户点开窗口再停。
+  // 后台轮询 GetForegroundWindow 只是兜底，实机上并不可靠；
+  // 页面拿到焦点、重新可见、或用户有任何键鼠操作，才是「结果已经被看到了」
+  // 的直接证据 —— 直接让后端停闪。幂等，所以可以放心多挂几个事件；
+  // 300ms 节流避免一次点击触发好几次 IPC。
+  useEffect(() => {
+    let last = 0
+    const ack = () => {
+      const now = Date.now()
+      if (now - last < 300) return
+      last = now
+      API.ackTaskbarResult().catch(() => undefined)
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') ack()
+    }
+
+    window.addEventListener('focus', ack)
+    window.addEventListener('pointerdown', ack, true)
+    window.addEventListener('keydown', ack, true)
+    document.addEventListener('visibilitychange', onVisibility)
+
+    return () => {
+      window.removeEventListener('focus', ack)
+      window.removeEventListener('pointerdown', ack, true)
+      window.removeEventListener('keydown', ack, true)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [])
+
   // ── 部署事件 ──────────────────────────────────────────────────────────────
 
   useEffect(() => {
-    const offLog = onEvent('deploy:log', (e: { level: LogLine['level']; text: string; ts: string }) => {
-      const line: LogLine = { id: logSeq.current++, ...e }
-      setLogs((prev) => {
-        const next = prev.length >= LOG_CAP ? prev.slice(prev.length - LOG_CAP + 1) : prev.slice()
-        next.push(line)
-        return next
-      })
-    })
+    // 后端把日志**攒成批**发过来（50ms 一批），这里一次追加一整批。
+    //
+    // 以前是一行一个事件、每行一次 setState + 一次 O(n) 数组复制 ——
+    // Maven 刷几千行就是几千次 React 提交，界面明显卡。
+    const offLog = onEvent(
+      'deploy:logs',
+      (batch: Array<{ level: LogLine['level']; text: string; ts: string }>) => {
+        if (!Array.isArray(batch) || batch.length === 0) return
+        setLogs((prev) => {
+          const add: LogLine[] = batch.map((e) => ({ id: logSeq.current++, ...e }))
+          if (prev.length + add.length <= LOG_CAP) {
+            return prev.concat(add)
+          }
+          // 超出上限：丢掉最早的，只留最近 LOG_CAP 条。
+          const keep = LOG_CAP - add.length
+          const head = keep > 0 ? prev.slice(prev.length - keep) : []
+          const tail = add.length > LOG_CAP ? add.slice(add.length - LOG_CAP) : add
+          return head.concat(tail)
+        })
+      },
+    )
 
     const offProgress = onEvent('deploy:progress', (e: { pct: number; phase: string }) => {
       setPct(e.pct)
       setPhase(e.phase)
     })
 
-    const offStart = onEvent('deploy:start', (e: { appName: string }) => {
+    const offStart = onEvent('deploy:start', (e: { appName: string; mode?: DeployMode }) => {
       setRunning(true)
       setPct(0)
-      setPhase('connect')
+      setDeployMode(e.mode ?? 'full')
+      setPhase(initialPhase(e.mode))
       setPhaseState('running')
       setDurationMs(0)
       setStartupMs(0)
@@ -213,7 +283,9 @@ export default function App() {
           setPhaseState('failed')
           setStatus(`部署失败：${e.error}`)
         }
-        API.listHistory(12).then(setHistory).catch(() => undefined)
+        API.listHistoryPage(1, 1)
+          .then((p) => setLastHistory(p.items[0] ?? null))
+          .catch(() => undefined)
       },
     )
 
@@ -235,34 +307,41 @@ export default function App() {
 
   // ── 快捷键 ────────────────────────────────────────────────────────────────
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const inField =
-        document.activeElement instanceof HTMLInputElement ||
-        document.activeElement instanceof HTMLTextAreaElement ||
-        document.activeElement instanceof HTMLSelectElement
+  // 处理函数存进 ref，监听器只挂一次。
+  //
+  // 原来这个 effect 没有依赖数组 —— 每渲染一次就 remove + add 一次 keydown 监听器。
+  // 日志一多（每秒几十次渲染）就是几十次无谓的挂载/卸载。
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined)
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    const inField =
+      document.activeElement instanceof HTMLInputElement ||
+      document.activeElement instanceof HTMLTextAreaElement ||
+      document.activeElement instanceof HTMLSelectElement
 
-      if (e.key === 'Escape' && dialog) {
-        setDialog(null)
-        return
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-        e.preventDefault()
-        searchRef.current?.focus()
-        searchRef.current?.select()
-        return
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && !inField) {
-        e.preventDefault()
-        if (selection?.kind === 'app') {
-          const a = apps.find((x) => x.id === selection.id)
-          if (a) doDeploy(a)
-        }
+    if (e.key === 'Escape' && dialog) {
+      setDialog(null)
+      return
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault()
+      searchRef.current?.focus()
+      searchRef.current?.select()
+      return
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && !inField) {
+      e.preventDefault()
+      if (selection?.kind === 'app') {
+        const a = apps.find((x) => x.id === selection.id)
+        if (a) doDeploy(a)
       }
     }
+  }
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e)
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  })
+  }, [])
 
   // ── 侧边栏拖拽 ────────────────────────────────────────────────────────────
 
@@ -288,13 +367,34 @@ export default function App() {
 
   // ── 动作 ──────────────────────────────────────────────────────────────────
 
-  const doDeploy = async (a: AppItem) => {
+  /**
+   * 部署刚点下去那一刻，步骤条该停在哪一步。
+   *
+   * 不能一律停在 connect：connect 现在推迟到上传前才发生，
+   * 而且在前端被归到「上传」那一步 —— 完整部署一上来就显示
+   * 「打包✓ 定位✓ 上传进行中」，两步还没开始就被标成完成了。
+   */
+  const initialPhase = (mode?: DeployMode): string => {
+    switch (mode) {
+      case 'upload':
+        return 'find_jar'
+      case 'restart':
+        return 'script'
+      case 'rollback':
+        return 'upload'
+      default:
+        return 'maven'
+    }
+  }
+
+  const doDeploy = async (a: AppItem, mode: DeployMode = 'full', rollbackVersion = '') => {
     setLogs([])
     setPct(0)
-    setPhase('connect')
+    setDeployMode(mode)
+    setPhase(initialPhase(mode))
     setPhaseState('running')
     try {
-      await API.startDeploy(a.id)
+      await API.startDeploy(a.id, mode, rollbackVersion)
     } catch (e) {
       setRunning(false)
       setPhaseState('failed')
@@ -303,6 +403,30 @@ export default function App() {
         { id: logSeq.current++, level: 'err', text: errText(e), ts: now() },
       ])
     }
+  }
+
+  /** 回滚到远端历史里的上一个版本（最新那一版）。 */
+  const doRollback = async (a: AppItem) => {
+    let versions: JarVersion[]
+    try {
+      versions = await API.listJarVersions(a.id)
+    } catch (e) {
+      notify(`读取远端历史版本失败：${errText(e)}`, 'err')
+      return
+    }
+    if (versions.length === 0) {
+      notify('远端还没有可回滚的历史版本 —— 每次覆盖 jar 之前会自动备份一份', 'info')
+      return
+    }
+    const v = versions[0]
+    const when = new Date(v.mtimeUnix * 1000).toLocaleString('zh-CN')
+    setDialog({
+      type: 'confirm',
+      title: '回滚到上一版',
+      message: `将把远端的 ${a.jarName} 换回 ${when} 备份的版本（${fmtBytes(v.size)}），然后重新启动。`,
+      confirmText: '回滚并重启',
+      onConfirm: () => doDeploy(a, 'rollback', v.file),
+    })
   }
 
   // ── 目标相关动作 ──────────────────────────────────────────────────────────
@@ -419,6 +543,21 @@ export default function App() {
     } else {
       const a = apps.find((v) => v.id === sel.id)
       items.push({ label: '部署此应用', icon: <IconRocket size={13} />, onClick: () => a && doDeploy(a) })
+      items.push({
+        label: '只上传现有 jar（跳过打包）',
+        icon: <IconLayers size={13} />,
+        onClick: () => a && doDeploy(a, 'upload'),
+      })
+      items.push({
+        label: '只重启（不打包不上传）',
+        icon: <IconPlug size={13} />,
+        onClick: () => a && doDeploy(a, 'restart'),
+      })
+      items.push({
+        label: '回滚到上一版',
+        icon: <IconHistory size={13} />,
+        onClick: () => a && doRollback(a),
+      })
       items.push({
         label: '编辑应用',
         icon: <IconPackage size={13} />,
@@ -558,7 +697,7 @@ export default function App() {
     )
   }
 
-  const lastHistory = history[0]
+  const lastDeploy = lastHistory
 
   return (
     <div className="app" style={{ ['--sidebar-w' as string]: `${sidebarW}px` }}>
@@ -666,6 +805,7 @@ export default function App() {
             running={running}
             hasApp={!!selectedApp}
             hasProbe={!!selectedApp?.probeEnabled}
+            mode={deployMode}
             probeEnabled={!!selectedApp?.probeEnabled}
             onToggleProbe={toggleProbe}
             startupSource={startupSource}
@@ -684,14 +824,21 @@ export default function App() {
       </div>
 
       <footer className="statusbar">
-        <span className={'status-item ' + (running ? 'status-warn' : 'status-ok')}>
+        <span
+          className={
+            'status-item ' +
+            // 失败时必须是红的 —— 原来只看 running，失败后 running=false
+            // 就落到了 status-ok（绿色），文字写着「部署失败」圆点却是绿的。
+            (running ? 'status-warn' : phaseState === 'failed' ? 'status-err' : 'status-ok')
+          }
+        >
           <span className="phase-dot" style={{ width: 5, height: 5 }} />
           {status}
         </span>
         <span className="spacer" />
-        {lastHistory && (
+        {lastDeploy && (
           <span className="status-item">
-            上次部署：{lastHistory.appName} · {lastHistory.deployedAt}
+            上次部署：{lastDeploy.appName} · {lastDeploy.deployedAt}
           </span>
         )}
         <span className="status-item">v{__APP_VERSION__} · Go + WebView2</span>

@@ -15,6 +15,11 @@ export default function SettingsDialog({ onClose, onSaved }: Props) {
     mavenHome: '',
     mavenRepo: '',
     mavenRealm: '',
+    mavenIncremental: false,
+    mavenBatch: true,
+    mavenSkipTestCompile: false,
+    mavenOffline: false,
+    mavenParallel: false,
   })
   const [keys, setKeys] = useState<HostKey[]>([])
   const [err, setErr] = useState('')
@@ -128,6 +133,85 @@ export default function SettingsDialog({ onClose, onSaved }: Props) {
             placeholder="用户名:密码（可选）"
             onChange={(e) => setSettings({ ...s, mavenRealm: e.target.value })}
           />
+        </div>
+
+        <div className="kv-block">
+          <div className="section-title">Maven 构建方式</div>
+          <div className="hint" style={{ marginBottom: 8 }}>
+            打包是整个部署里最慢的一步。默认保持「每次全量 clean」，
+            下面几项按需打开能明显提速，但各有各的适用前提。
+          </div>
+
+          <div className="field">
+            <label className="check-row" htmlFor="mv-incremental">
+              <input
+                id="mv-incremental"
+                type="checkbox"
+                checked={s.mavenIncremental}
+                onChange={(e) => setSettings({ ...s, mavenIncremental: e.target.checked })}
+              />
+              <span>增量构建（跳过 clean）</span>
+            </label>
+            <span className="hint">
+              不删 target/，只重编改过的源码，大项目能省一半以上时间。
+              改了 pom.xml 里的构建配置后建议关掉跑一次全量。
+            </span>
+          </div>
+
+          <div className="field">
+            <label className="check-row" htmlFor="mv-batch">
+              <input
+                id="mv-batch"
+                type="checkbox"
+                checked={s.mavenBatch}
+                onChange={(e) => setSettings({ ...s, mavenBatch: e.target.checked })}
+              />
+              <span>批处理模式（-B）</span>
+            </label>
+            <span className="hint">去掉 ANSI 颜色码和进度条，日志干净、传输量小。默认开。</span>
+          </div>
+
+          <div className="field">
+            <label className="check-row" htmlFor="mv-skiptest">
+              <input
+                id="mv-skiptest"
+                type="checkbox"
+                checked={s.mavenSkipTestCompile}
+                onChange={(e) => setSettings({ ...s, mavenSkipTestCompile: e.target.checked })}
+              />
+              <span>连测试源码都不编译（-Dmaven.test.skip）</span>
+            </label>
+            <span className="hint">
+              比默认的 -DskipTests 更彻底。工程里如果用 maven-jar-plugin 产出 test-jar，
+              或某个模块只有测试代码，打开会直接构建失败 —— 那种工程别开。
+            </span>
+          </div>
+
+          <div className="field">
+            <label className="check-row" htmlFor="mv-offline">
+              <input
+                id="mv-offline"
+                type="checkbox"
+                checked={s.mavenOffline}
+                onChange={(e) => setSettings({ ...s, mavenOffline: e.target.checked })}
+              />
+              <span>离线构建（-o）</span>
+            </label>
+            <span className="hint">不联网检查依赖更新。快，但本地仓库缺依赖时会直接失败。</span>
+          </div>
+
+          <div className="field">
+            <label className="check-row" htmlFor="mv-parallel">
+              <input
+                id="mv-parallel"
+                type="checkbox"
+                checked={s.mavenParallel}
+                onChange={(e) => setSettings({ ...s, mavenParallel: e.target.checked })}
+              />
+              <span>多模块并行（-T 1C）</span>
+            </label>
+            <span className="hint">多模块项目明显提速。个别插件不是线程安全的，出问题就关掉。</span>
+          </div>
         </div>
 
         <div className="kv-block" style={{ marginTop: 4 }}>

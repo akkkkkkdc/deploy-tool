@@ -13,13 +13,8 @@ import (
 // 真机验证时由 dtshot 在私有桌面上启动真程序，再用 driver 脚本调用
 // 编译好的测试二进制，并设置 DEPLOYTOOL_WINTASK_PID。
 //
-// 证明的是三件在单元测试里证明不了的事：
-//  1. Wails 窗口的类名确实是 DeployToolWindow_<pid>，
-//     FindWindowW 能找到它（app.go 用的就是这条路）；
-//  2. 换上去的图标，Windows 读回来像素确实是绿的 / 红的；
-//  3. Reset 之后窗口回到原状：
-//     大图标回到 0（Wails 只单独设了小图标，大图标走窗口类），
-//     小图标回到 Wails 自己那个（不能被清掉）。
+// 现在这条链路只做一件事：闪烁。所以这里只断言**窗口图标从头到尾没被动过** ——
+// Wails 设的小图标必须还是原来那个句柄，大图标也必须保持原样。
 func TestE2EOnRunningApp(t *testing.T) {
 	pid := os.Getenv("DEPLOYTOOL_WINTASK_PID")
 	if pid == "" {
@@ -33,64 +28,38 @@ func TestE2EOnRunningApp(t *testing.T) {
 	}
 	t.Logf("找到真实窗口 class=%s hwnd=%x", className, hwnd)
 
-	// 原始状态：Wails 设了小图标，大图标没有单独设。
-	origBig, _, _ := procSendMessageW.Call(hwnd, wmGetIcon, iconBig, 0)
-	origSmall, _, _ := procSendMessageW.Call(hwnd, wmGetIcon, iconSmall, 0)
+	origBig, origSmall := iconNow(hwnd)
 	t.Logf("原始图标 big=%x small=%x", origBig, origSmall)
 	if origSmall == 0 {
 		t.Fatal("原始小图标是 0 —— Wails 没设小图标？测试前提不成立")
 	}
 
-	for _, tc := range []struct {
-		st        State
-		wantGreen bool
-	}{
-		{StateSuccess, true},
-		{StateFailed, false},
-	} {
-		if err := Notify(className, tc.st); err != nil {
-			t.Fatalf("%s: Notify 失败: %v", tc.st, err)
-		}
-		big, _, _ := procSendMessageW.Call(hwnd, wmGetIcon, iconBig, 0)
-		if big == 0 {
-			t.Fatalf("%s: 真实窗口的大图标没换上去", tc.st)
-		}
-		small, _, _ := procSendMessageW.Call(hwnd, wmGetIcon, iconSmall, 0)
-		if small == 0 {
-			t.Fatalf("%s: 真实窗口的小图标没换上去", tc.st)
-		}
-
-		green, red, white := countIconPixels(t, big)
-		t.Logf("%s: 绿=%d 红=%d 白=%d", tc.st, green, red, white)
-		if tc.wantGreen {
-			if green < 100 {
-				t.Fatalf("%s: 绿色像素只有 %d 个", tc.st, green)
-			}
-			if red > 0 {
-				t.Fatalf("%s: 混进了 %d 个红色像素", tc.st, red)
-			}
-		} else {
-			if red < 100 {
-				t.Fatalf("%s: 红色像素只有 %d 个", tc.st, red)
-			}
-			if green > 0 {
-				t.Fatalf("%s: 混进了 %d 个绿色像素", tc.st, green)
-			}
-		}
-		if white < 15 {
-			t.Fatalf("%s: 白色符号像素只有 %d 个", tc.st, white)
+	check := func(step string) {
+		t.Helper()
+		big, small := iconNow(hwnd)
+		if big != origBig || small != origSmall {
+			t.Fatalf("%s 动了窗口图标（big=%x small=%x，期望 big=%x small=%x）",
+				step, big, small, origBig, origSmall)
 		}
 	}
 
-	// Reset 之后必须回到原状。
+	// 部署开始：Reset。
 	Reset(className)
-	big, _, _ := procSendMessageW.Call(hwnd, wmGetIcon, iconBig, 0)
-	small, _, _ := procSendMessageW.Call(hwnd, wmGetIcon, iconSmall, 0)
-	t.Logf("Reset 后 big=%x small=%x", big, small)
-	if big != origBig {
-		t.Fatalf("Reset 后大图标是 %x，期望 %x", big, origBig)
+	check("Reset")
+
+	// 部署成功 / 失败：都只闪，不动图标。
+	for _, st := range []State{StateSuccess, StateFailed} {
+		if err := Notify(className, st); err != nil {
+			t.Fatalf("%s: Notify 失败: %v", st, err)
+		}
+		check("Notify(" + st.String() + ")")
 	}
-	if small != origSmall {
-		t.Fatalf("Reset 后小图标是 %x，期望 %x（不能被清掉）", small, origSmall)
+
+	// 用户点开窗口：停闪，也不动图标。
+	if err := Ack(className); err != nil {
+		t.Fatalf("Ack 失败: %v", err)
 	}
+	check("Ack")
+
+	t.Logf("全程图标未被动过 big=%x small=%x", origBig, origSmall)
 }
