@@ -1040,6 +1040,14 @@ mark.hit {
   white-space: nowrap;
 }
 
+/* 右侧那组：行数提示 + 文件大小 / 编码 */
+.remote-log-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
 .remote-log-head .small {
   white-space: nowrap;
 }

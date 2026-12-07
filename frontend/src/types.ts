@@ -212,8 +212,12 @@ export interface RemoteLogContent {
   truncated: boolean
   /** 远端文件编码：utf-8 / gbk / unknown。 */
   encoding: string
-  /** 返回了多少行。 */
+  /** 返回了多少行（已经被行数上限裁过）。 */
   lines: number
+  /** 行数有没有被上限裁掉（true = 界面只显示了最后几行）。 */
+  lineTruncated: boolean
+  /** 行数上限（200）。界面用它提示「只显示最后 N 行」。 */
+  maxLines: number
 }
 
 /** 远端应用进程状态。 */

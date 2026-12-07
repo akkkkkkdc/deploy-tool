@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -256,5 +257,41 @@ func TestLooksLikeDate(t *testing.T) {
 		if looksLikeDate(s) {
 			t.Errorf("%q 不该被当成合法日期", s)
 		}
+	}
+}
+// TestTailLines 只留最后 200 行。
+func TestTailLines(t *testing.T) {
+	// 不到上限：一行都不动
+	text, lines, cut := tailLines("第一行\n第二行\n第三行\n", 3)
+	if cut {
+		t.Fatalf("3 行不该被裁")
+	}
+	if lines != 3 || text != "第一行\n第二行\n第三行\n" {
+		t.Fatalf("不该动内容：lines=%d text=%q", lines, text)
+	}
+
+	// 超过上限：只留最后 200 行
+	var sb strings.Builder
+	for i := 1; i <= 500; i++ {
+		sb.WriteString(fmt.Sprintf("第 %d 行\n", i))
+	}
+	out, n, cut2 := tailLines(sb.String(), 500)
+	if !cut2 {
+		t.Fatalf("500 行应该被裁到 200 行")
+	}
+	if n != 200 {
+		t.Fatalf("应该留 200 行，实际 %d", n)
+	}
+	if !strings.HasPrefix(out, "第 301 行\n") {
+		t.Fatalf("应该从第 301 行开始：%q", out[:40])
+	}
+	if !strings.HasSuffix(out, "第 500 行\n") {
+		t.Fatalf("应该到第 500 行结束：%q", out[len(out)-40:])
+	}
+	if strings.Contains(out, "第 300 行") {
+		t.Fatalf("第 300 行不该留下")
+	}
+	if got := strings.Count(out, "\n"); got != 200 {
+		t.Fatalf("换行数应为 200，实际 %d", got)
 	}
 }

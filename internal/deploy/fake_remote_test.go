@@ -273,6 +273,59 @@ func TestReadRemoteLogTailGBK(t *testing.T) {
 	}
 }
 
+// TestReadRemoteLogTailKeepsLast200Lines 超过 200 行只留最后 200 行。
+//
+// 用户 12-07 明确要求：右侧只展示日志的最后 200 行。
+// 这里用真 SSH + SFTP 跑一遍完整链路，确认不是只改了纯函数。
+func TestReadRemoteLogTailKeepsLast200Lines(t *testing.T) {
+	appDir := buildFakeTree(t)
+
+	var sb strings.Builder
+	for i := 1; i <= 500; i++ {
+		sb.WriteString(fmt.Sprintf("2026-12-07 10:00:00 INFO 第 %d 行日志\n", i))
+	}
+	mustWriteText(t, filepath.Join(appDir, "logs", "big.log"), sb.String())
+
+	fr, err := fakeserver.Start(filepath.Dir(appDir), 12345)
+	if err != nil {
+		t.Fatalf("起假服务器失败: %v", err)
+	}
+	defer fr.Close()
+	conn := dialFake(t, fr)
+
+	// maxBytes = 0 -> 整个文件都读回来，再按行数裁
+	content, err := ReadRemoteLogTail(conn, fakeserver.RemotePath(appDir), "logs/big.log", 0)
+	if err != nil {
+		t.Fatalf("读远端日志失败: %v", err)
+	}
+	if !content.LineTruncated {
+		t.Fatalf("500 行应该被裁到 200 行")
+	}
+	if content.Lines != 200 {
+		t.Fatalf("应该留 200 行，实际 %d", content.Lines)
+	}
+	if content.MaxLines != 200 {
+		t.Fatalf("行数上限应是 200，实际 %d", content.MaxLines)
+	}
+	// 第一行是第 301 行，最后一行是第 500 行
+	if !strings.Contains(content.Content, "第 301 行日志") {
+		t.Fatalf("应该从第 301 行开始：%q", content.Content[:60])
+	}
+	if !strings.Contains(content.Content, "第 500 行日志") {
+		t.Fatalf("应该到第 500 行结束")
+	}
+	if strings.Contains(content.Content, "第 300 行日志") {
+		t.Fatalf("第 300 行不该留下")
+	}
+	if got := strings.Count(content.Content, "\n"); got != 200 {
+		t.Fatalf("换行数应为 200，实际 %d", got)
+	}
+	// 文件没被按字节截断（整个文件都读了），所以 truncated 是 false
+	if content.Truncated {
+		t.Fatalf("整个文件都读了，不该标成字节截断")
+	}
+}
+
 // TestCheckRemoteProcessAgainstFakeServer 进程在不在要真的问出来。
 func TestCheckRemoteProcessAgainstFakeServer(t *testing.T) {
 	appDir := buildFakeTree(t)

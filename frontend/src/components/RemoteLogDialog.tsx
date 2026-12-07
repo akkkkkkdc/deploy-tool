@@ -260,10 +260,20 @@ export default function RemoteLogDialog({ app, onClose, notify }: Props) {
               <>
                 <div className="remote-log-head">
                   <span className="mono">{content.path}</span>
-                  <span className="muted small">
-                    {content.lines} 行 · {fmtBytes(content.totalSize)}
-                    {content.truncated ? ' · 只显示尾部' : ''}
-                    {content.encoding === 'gbk' ? ' · GBK 编码' : ''}
+                  <span className="remote-log-meta">
+                    {content.lineTruncated && (
+                      <span
+                        className="badge badge-muted"
+                        title={`这份日志更长，这里只显示最后 ${content.maxLines} 行`}
+                      >
+                        只显示最后 {content.maxLines} 行
+                      </span>
+                    )}
+                    <span className="muted small">
+                      {content.lines} 行 · {fmtBytes(content.totalSize)}
+                      {content.truncated ? ' · 只取了文件末尾' : ''}
+                      {content.encoding === 'gbk' ? ' · GBK 编码' : ''}
+                    </span>
                   </span>
                 </div>
                 <pre className="remote-log-body">{content.content || '（文件是空的）'}</pre>

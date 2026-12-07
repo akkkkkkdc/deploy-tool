@@ -41,6 +41,14 @@ const remoteLogMaxDepth = 2
 // 200 KB 大概是一两千行日志，够看现场了；又不会把整份几十 MB 的日志传回来。
 const remoteLogTailBytes = 200 * 1024
 
+// remoteLogMaxLines 右侧最多展示多少行。
+//
+// 用户 12-07 明确要求：选中日志后右侧**只显示最后 200 行**。
+//
+// 原因：一份日志几万行是常事，全塞进界面滚动条拉到底也找不到刚才那条，
+// 而且 DOM 节点多起来界面会发涩。出事时人在看的本来就是最后那几行。
+const remoteLogMaxLines = 200
+
 // RemoteLogFile 远端的一个日志文件。
 type RemoteLogFile struct {
 	// Path 相对部署目录的路径，例如 logs/industry-error.log。
@@ -73,8 +81,12 @@ type RemoteLogContent struct {
 	Truncated bool `json:"truncated"`
 	// Encoding 远端文件的编码：utf-8 / gbk / unknown。
 	Encoding string `json:"encoding"`
-	// Lines 返回了多少行。
+	// Lines 返回了多少行（已经被行数上限裁过）。
 	Lines int `json:"lines"`
+	// LineTruncated 行数有没有被上限裁掉（true = 界面只显示了最后几行）。
+	LineTruncated bool `json:"lineTruncated"`
+	// MaxLines 行数上限（200）。界面用它提示「只显示最后 N 行」。
+	MaxLines int `json:"maxLines"`
 }
 
 // RemoteProcessStatus 远端应用进程的状态。
@@ -333,14 +345,43 @@ func ReadRemoteLogTail(conn *sshx.Conn, dir, relPath string, maxBytes int64) (Re
 		return RemoteLogContent{}, err
 	}
 	text, enc, lines := decodeRemoteText(data, cutHead)
+	text, lines, lineCut := tailLines(text, lines)
 	return RemoteLogContent{
-		Path:      relPath,
-		Content:   text,
-		TotalSize: total,
-		Truncated: int64(len(data)) < total,
-		Encoding:  enc,
-		Lines:     lines,
+		Path:          relPath,
+		Content:       text,
+		TotalSize:     total,
+		Truncated:     int64(len(data)) < total,
+		Encoding:      enc,
+		Lines:         lines,
+		LineTruncated: lineCut,
+		MaxLines:      remoteLogMaxLines,
 	}, nil
+}
+
+// tailLines 只留最后 n 行。
+//
+// 返回裁剪后的文本、实际留下的行数、有没有裁。
+//
+// lines 是 decodeRemoteText 数出来的（原文行数）；裁完之后要重新数 ——
+// 界面上写「最后 200 行」就得真的只剩 200 行。
+func tailLines(text string, lines int) (string, int, bool) {
+	if lines <= 0 || lines <= remoteLogMaxLines {
+		return text, lines, false
+	}
+	all := strings.Split(text, "\n")
+	// 末尾的空行（文件以 \n 结尾时 split 出来的）不算一行
+	if len(all) > 0 && all[len(all)-1] == "" {
+		all = all[:len(all)-1]
+	}
+	if len(all) <= remoteLogMaxLines {
+		return text, len(all), false
+	}
+	kept := all[len(all)-remoteLogMaxLines:]
+	out := strings.Join(kept, "\n")
+	if strings.HasSuffix(text, "\n") {
+		out += "\n"
+	}
+	return out, len(kept), true
 }
 
 // ValidateRemoteRelPath 检查相对路径是否合法。

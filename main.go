@@ -56,10 +56,11 @@ func main() {
 
 	app := NewApp()
 
-	// 系统托盘：先把图标挂上，挂上了才敢让「关窗口」变成「收进托盘」。
+	// 系统托盘：图标 + 右键菜单（显示主窗口 / 部署历史 / 退出），
+	// 部署完成时还会弹一个通知气泡。
 	//
-	// 托盘没起来还开着 HideWindowOnClose 的话，用户一点关闭按钮
-	// 窗口就没了、程序还在跑、托盘里又找不到图标 —— 等于把程序弄丢了。
+	// 托盘只是「窗口最小化之后还能找回程序」的兜底，
+	// **不是**关窗口的归宿 —— 点 X 是真的退出程序（见下面的 HideWindowOnClose）。
 	trayOK := tray.Start(tray.Options{
 		Tooltip:  "一键部署 —— Java 微服务部署工具",
 		OnShow:   app.ShowMainWindow,
@@ -82,9 +83,15 @@ func main() {
 		MinWidth:  1024,
 		MinHeight: 640,
 
-		// 关窗口 = 收进托盘，程序继续在后台跑（托盘图标右键可以退出）。
-		// 只有托盘可用时才开 —— 见上面的注释。
-		HideWindowOnClose: trayOK,
+		// 点 X = 真的退出程序。
+		//
+		// 12-07 上午做的是「关窗口 = 收进托盘」，用户当天下午改成
+		// 「点 X 就是真的关闭程序」—— 收进托盘会让人以为程序没了，
+		// 还得再去托盘里找。
+		//
+		// 部署进行中仍然拦一下（见下面的 OnBeforeClose）：
+		// 正在跑的部署被静默杀掉，远端会停在中间态，日志也全丢。
+		HideWindowOnClose: false,
 
 		AssetServer: &assetserver.Options{
 			Assets: assets,
