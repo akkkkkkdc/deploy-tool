@@ -382,3 +382,23 @@ func CheckRemoteProcess(conn *sshx.Conn, dir string) RemoteProcessStatus {
 func RemoteLogPathJoin(dir, relPath string) string {
 	return path.Join(strings.TrimSpace(dir), strings.TrimSpace(relPath))
 }
+
+// DownloadRemoteLogTo 把远端日志下载到本地文件。
+//
+// 校验和拼路径都收在这一处 —— 界面层（app.go）先问用户「存到哪」，
+// 再调这个函数。这样「路径穿越」这道闸不必依赖调用方记得调：
+// 上层只管给一个本地路径，合法性由这里兜住。
+//
+// 下载是逐字节复制，不做解码：服务器上那份日志是什么编码，存下来就是什么编码。
+func DownloadRemoteLogTo(conn *sshx.Conn, dir, relPath, localPath string) error {
+	if err := ValidateRemoteRelPath(relPath); err != nil {
+		return err
+	}
+	if strings.TrimSpace(dir) == "" {
+		return fmt.Errorf("未配置远端部署目录")
+	}
+	if strings.TrimSpace(localPath) == "" {
+		return fmt.Errorf("未选择本地保存路径")
+	}
+	return conn.DownloadFile(RemoteLogPathJoin(dir, relPath), localPath)
+}

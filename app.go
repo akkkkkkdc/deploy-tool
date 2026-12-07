@@ -987,8 +987,7 @@ func (a *App) DownloadRemoteLog(appID int, relPath string) (string, error) {
 		return "", nil // 用户取消了
 	}
 
-	full := deploy.RemoteLogPathJoin(dir, relPath)
-	if err := conn.DownloadFile(full, path); err != nil {
+	if err := deploy.DownloadRemoteLogTo(conn, dir, relPath, path); err != nil {
 		return "", err
 	}
 	return path, nil

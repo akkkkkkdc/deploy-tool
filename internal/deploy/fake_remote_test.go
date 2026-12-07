@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -332,6 +333,113 @@ func TestRemoteLogPathEscapeAgainstFakeServer(t *testing.T) {
 
 	if _, err := ReadRemoteLogTail(conn, fakeserver.RemotePath(appDir), "../secret.log", 0); err == nil {
 		t.Errorf("路径穿越必须被拒绝")
+	}
+}
+
+// TestDownloadRemoteLogAgainstFakeServer 下载必须原样落盘。
+//
+// 「下载」是用户点名要的功能（截图里的两份日志要能直接存下来），
+// 但下载这条链路之前一次都没被自动化验证过 —— 只测过「读」。
+//
+// 下载的语义是**逐字节复制**，不是「读出来再写」：
+// GBK 日志也必须原样存成 GBK，不能被程序解成 UTF-8 再写回去
+// （用户拿去看的还是服务器上那份原日志，编码一变，别的工具就认不出了）。
+func TestDownloadRemoteLogAgainstFakeServer(t *testing.T) {
+	appDir := buildFakeTree(t)
+	// GBK 的「中文日志」：D6D0 CEC4 C8D5 D6BE
+	gbkBytes := []byte{0xd6, 0xd0, 0xce, 0xc4, 0xc8, 0xd5, 0xd6, 0xbe, '\n'}
+	mustWrite(t, filepath.Join(appDir, "logs", "gbk.log"), gbkBytes)
+
+	fr, err := fakeserver.Start(filepath.Dir(appDir), 12345)
+	if err != nil {
+		t.Fatalf("起假服务器失败: %v", err)
+	}
+	defer fr.Close()
+	conn := dialFake(t, fr)
+	dir := fakeserver.RemotePath(appDir)
+
+	cases := []struct {
+		relPath string
+		want    []byte
+	}{
+		{
+			relPath: "logs/industry-error.log",
+			want: []byte("2026-12-07 10:00:01 ERROR 应用启动失败\n" +
+				"java.lang.NullPointerException: 参数为空\n" +
+				"2026-12-07 10:00:02 ERROR 重试一次\n"),
+		},
+		{
+			relPath: "logs/industry-success.log",
+			want:    []byte("2026-12-07 10:00:03 INFO 部署成功\n"),
+		},
+		{
+			relPath: "logs/bak/industry-error.log.20241201",
+			want:    []byte("2024-12-01 09:00:00 ERROR 老的错误\n"),
+		},
+		{
+			relPath: "logs/gbk.log",
+			want:    gbkBytes,
+		},
+	}
+
+	for _, c := range cases {
+		local := filepath.Join(t.TempDir(), filepath.Base(c.relPath))
+		if err := DownloadRemoteLogTo(conn, dir, c.relPath, local); err != nil {
+			t.Fatalf("下载 %s 失败: %v", c.relPath, err)
+		}
+		got, err := os.ReadFile(local)
+		if err != nil {
+			t.Fatalf("读下载下来的文件失败 %s: %v", local, err)
+		}
+		if !bytes.Equal(got, c.want) {
+			t.Errorf("下载 %s 内容不对：\n got=%q\nwant=%q", c.relPath, got, c.want)
+		}
+	}
+}
+
+// TestDownloadRemoteLogRejectsEscape 下载同样不许路径穿越。
+//
+// 下载是「往本地写文件」，比读更危险 —— 穿越出去会把部署目录外面的文件拖下来。
+//
+// 注意闸门在哪一层：conn.DownloadFile 是个裸的 SFTP 原语，它不认「相对路径」这回事
+// （path.Join 会把 ../secret.log 规整成 <部署目录的上一级>/secret.log，直接就能下到）。
+// 真正拦住它的是 DownloadRemoteLogTo —— 校验 + 拼路径收在这一处，
+// 上层只管给一个本地保存路径，不用自己记得先校验。
+func TestDownloadRemoteLogRejectsEscape(t *testing.T) {
+	appDir := buildFakeTree(t)
+	secret := filepath.Join(filepath.Dir(appDir), "secret.log")
+	mustWriteText(t, secret, "这是部署目录外面的东西\n")
+
+	fr, err := fakeserver.Start(filepath.Dir(appDir), 12345)
+	if err != nil {
+		t.Fatalf("起假服务器失败: %v", err)
+	}
+	defer fr.Close()
+	conn := dialFake(t, fr)
+	dir := fakeserver.RemotePath(appDir)
+
+	for _, bad := range []string{"../secret.log", "logs/../../secret.log", "/etc/passwd"} {
+		if err := ValidateRemoteRelPath(bad); err == nil {
+			t.Errorf("路径 %q 必须被拒绝", bad)
+		}
+	}
+
+	// 走完整的下载入口：被拒绝的路径不该在本地留下任何文件。
+	local := filepath.Join(t.TempDir(), "out.log")
+	if err := DownloadRemoteLogTo(conn, dir, "../secret.log", local); err == nil {
+		t.Errorf("下载穿越路径必须失败")
+	}
+	if _, err := os.Stat(local); err == nil {
+		t.Errorf("失败的下载不该留下本地文件")
+	}
+
+	// 正常路径走同一个入口要能下下来（别把闸门写得太紧，把正常下载也挡了）。
+	okLocal := filepath.Join(t.TempDir(), "ok.log")
+	if err := DownloadRemoteLogTo(conn, dir, "logs/industry-error.log", okLocal); err != nil {
+		t.Fatalf("正常下载失败: %v", err)
+	}
+	if _, err := os.Stat(okLocal); err != nil {
+		t.Errorf("正常下载应该落盘: %v", err)
 	}
 }
 
