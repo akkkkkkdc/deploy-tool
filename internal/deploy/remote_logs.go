@@ -3,6 +3,7 @@ package deploy
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -201,9 +202,16 @@ func isArchiveDir(name string) bool {
 	return remoteLogArchiveDirs[strings.ToLower(strings.TrimSpace(name))]
 }
 
+// rotatedLogRe 匹配「按日期滚动的历史日志」名里的日期部分（结尾）。
+//
+//	2026-12-05      按天归档（logback 那套）
+//	20261205        同上，日期不带横杠
+//	2026-12-05-10   按小时归档（末尾那个 10 是小时）
+var rotatedLogRe = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})([-.]\d{1,2})?$|(\d{8})([-.]\d{1,2})?$`)
+
 // isRotatedLog 这个文件名是不是「按日期滚动的历史日志」。
 //
-// 用户那边的 logs/ 里除了 industry-error.log（当前正在写的那个），
+// 用户那边的 logs/ 里除了当前正在写的 industry-error.log，
 // 还有一串 industry-error-2026-12-05.log、industry-error-2026-12-04.log ——
 // 按天归档下来的历史。那是历史，不是「当前」：
 //
@@ -216,25 +224,23 @@ func isRotatedLog(name string) bool {
 		return false
 	}
 
-	// 形式一：日期在扩展名后面 —— industry-error.log.20241201
-	if i := strings.LastIndex(lower, ".log."); i > 0 {
-		if looksLikeDate(lower[i+len(".log."):]) {
-			return true
-		}
+	// 去掉 .log 扩展名 —— 但「industry-error.log.20241201」这种
+	// 日期在扩展名后面的写法不能砍（砍掉会把日期一起砍掉），
+	// 所以只砍**结尾**那个 .log。
+	stem := lower
+	if strings.HasSuffix(stem, ".log") {
+		stem = strings.TrimSuffix(stem, ".log")
 	}
 
-	// 形式二：日期在扩展名前面 —— industry-error-2026-12-05.log
-	base := lower
-	if i := strings.LastIndex(base, "."); i > 0 {
-		base = base[:i]
+	m := rotatedLogRe.FindStringSubmatch(stem)
+	if m == nil {
+		return false
 	}
-	if len(base) >= 10 && looksLikeDate(base[len(base)-10:]) {
-		return true // 2026-12-05
+	date := m[1]
+	if date == "" {
+		date = m[3]
 	}
-	if len(base) >= 8 && looksLikeDate(base[len(base)-8:]) {
-		return true // 20261205
-	}
-	return false
+	return looksLikeDate(date)
 }
 
 // looksLikeDate 这段文本是不是日期（2026-12-05 或 20261205）。

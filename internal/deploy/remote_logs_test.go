@@ -201,6 +201,7 @@ func TestIsRotatedLog(t *testing.T) {
 		"industry-error.log.20241201",    // 归档时改名
 		"industry-error.log.2024-12-01",  // 归档时改名，日期带横杠
 		"industry-error.2026-12-05.log",  // 点号分隔
+		"industry-error-2026-12-05-10.log", // 按小时归档
 	}
 	for _, name := range rotated {
 		if !isRotatedLog(name) {
