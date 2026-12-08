@@ -1533,27 +1533,10 @@ mark.hit {
   margin-left: 4px;
 }
 
-/* 实况行：仪表组和刷新按钮排在同一行，窄了再换行。
-   （仪表组是块级 flex，不这么排的话刷新按钮会自己掉到第二行。） */
-.kv dd.kv-facts {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
-}
-
-.kv dd.kv-facts .meters {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.kv dd.kv-facts .facts-refresh {
+/* 仪表组里的刷新按钮：跟着最后一组仪表走，别单独占一行。 */
+.meters .facts-refresh {
   margin-left: 0;
   flex: 0 0 auto;
-}
-
-.kv dd.kv-facts .facts-notes {
-  flex: 1 0 100%;
 }
 
 /* ── 小仪表（远端实况的图形化展示）───────────────────────────

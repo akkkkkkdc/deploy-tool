@@ -207,10 +207,25 @@ function FactsRow({ app }: { app: AppItem }) {
   const load1 = Number.parseFloat((st?.loadAvg ?? '').trim().split(/\s+/)[0] ?? '')
   const loadPct = cores > 0 && Number.isFinite(load1) ? (load1 / cores) * 100 : 0
 
+  // 刷新按钮放在仪表组**里面**（而不是外面）——
+  // 窄窗口下仪表组自己会换行，按钮跟着最后一组仪表走，
+  // 不会孤零零掉到第三行去。
+  const refreshBtn = (
+    <button
+      className="btn btn-sm btn-icon facts-refresh"
+      onClick={() => void check()}
+      disabled={busy}
+      title="连到服务器上看一眼 CPU / 内存 / 磁盘 / Java 版本"
+      aria-label="查询远端实况"
+    >
+      <IconRefresh size={13} />
+    </button>
+  )
+
   return (
     <>
       <dt>远端实况</dt>
-      <dd className="kv-wrap kv-facts">
+      <dd className="kv-wrap">
         {st ? (
           <div className="meters">
             {cores > 0 && (
@@ -238,21 +253,14 @@ function FactsRow({ app }: { app: AppItem }) {
               />
             )}
             {st.javaVersion && <span className="meter-java mono">{st.javaVersion}</span>}
+            {refreshBtn}
           </div>
-        ) : err ? (
-          <span className="muted">查不到：{err}</span>
         ) : (
-          <span className="muted">未查询</span>
+          <>
+            {err ? <span className="muted">查不到：{err}</span> : <span className="muted">未查询</span>}
+            {refreshBtn}
+          </>
         )}
-        <button
-          className="btn btn-sm btn-icon facts-refresh"
-          onClick={() => void check()}
-          disabled={busy}
-          title="连到服务器上看一眼 CPU / 内存 / 磁盘 / Java 版本"
-          aria-label="查询远端实况"
-        >
-          <IconRefresh size={13} />
-        </button>
         {notes.length > 0 && <div className="facts-notes">{notes.join('；')}</div>}
       </dd>
     </>
