@@ -78,6 +78,14 @@ type ProbeOptions struct {
 	//
 	// 空（没抓到基线）时判定会放宽：端口在监听就算就绪。
 	BaselinePIDs []int
+	// SettleWindow 「端口在监听」之后的稳定观察期（秒）。
+	//
+	// 0 = 用默认值（30 秒）；负数 = 关掉观察期（不推荐）。
+	//
+	// 端口开了不代表应用起来了 —— 应用可能绑上端口之后又崩掉
+	// （真机案例：绑上端口 23 秒后因为 Bean 循环依赖退出）。
+	// 观察期内进程退出就算这次启动失败。
+	SettleWindow int
 	// Budget 探活的总时间预算，默认 DefaultProbeBudget（180 秒）。
 	//
 	// 传 0 或负数表示用默认值。个别启动特别慢的应用可以在配置里单独调大。
@@ -312,6 +320,34 @@ func Probe(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) ProbeResult {
 		}
 
 		if alive {
+			// 「端口在监听」不等于「应用真的起来了」。
+			//
+			// 真机案例：端口开了 23 秒，应用因为 Bean 循环依赖崩掉 ——
+			// 端口是通的，应用根本没起来。所以端口/健康检查判就绪之后
+			// 还要再稳一会儿（settle）：期间进程退出就算这次启动失败。
+			//
+			// 日志自报「Started X in Y seconds」的已经有强证据，不用再稳。
+			if source != "log" {
+				readyPort := one.judgedPort(baseline)
+				watchPID := one.ownerOf(readyPort)
+				if watchPID <= 0 {
+					watchPID = one.freshPID(baseline)
+				}
+				if watchPID <= 0 {
+					watchPID = one.pid
+				}
+				if ok, sreason, stext := settleWatch(ctx, conn, opt, watchPID, readyPort); !ok {
+					res.Alive = false
+					res.Reason = sreason
+					res.StartupMs = time.Since(started).Milliseconds()
+					res.PID = watchPID
+					logf("err", "  %s", sreason)
+					return res
+				} else if stext != "" {
+					startupText = stext
+					source = "log"
+				}
+			}
 			res.Alive = true
 			res.StartupMs = time.Since(started).Milliseconds()
 			res.Reason = reason
@@ -731,6 +767,36 @@ type probeOnceResult struct {
 	ran bool
 }
 
+// probeSettleWindow 「端口在监听」之后的稳定观察期（秒）。
+//
+// 为什么需要它：端口开始监听**不等于**应用起来了。
+//
+// 真机案例（2026-12-08 15:46，双弟 / shuangdi-v8-dev）：
+// 新实例 15:46:27.372 绑上 9500 端口，15:46:50.602 因为 Bean 循环依赖崩掉 ——
+// 端口开了 23 秒，应用根本没起来。探活看到「端口在监听」就报了成功，
+// 而用户看到的正是「提示成功，其实项目根本没起来」。
+//
+// 观察期内：
+//   - 进程退出 / 日志出现致命失败 → 这次启动失败；
+//   - 应用自己报「Started X in Y seconds」→ 强证据，立刻收工（Spring Boot 常用）。
+//
+// 观察期只对「端口 / 健康检查」判就绪生效；日志自报启动完成的本来就有强证据。
+const probeSettleWindow = 30 * time.Second
+
+// probeSettleInterval 观察期里多久复查一次。
+const probeSettleInterval = 5 * time.Second
+
+// probeOptions 里 SettleWindow 为 0 时用默认值。
+func settleWindowOf(opt ProbeOptions) time.Duration {
+	if opt.SettleWindow < 0 {
+		return 0
+	}
+	if opt.SettleWindow == 0 {
+		return probeSettleWindow
+	}
+	return time.Duration(opt.SettleWindow) * time.Second
+}
+
 // responds 这个端口有没有真的回过 HTTP。
 // 没装 curl / wget 时无从知道，返回 false。
 func (p portState) responds() bool {
@@ -748,6 +814,37 @@ func (p portState) responds() bool {
 // 全都不回 HTTP 也照样算就绪：socket 已经 LISTEN，说明应用起来了。
 func (r probeOnceResult) listeningPort() int {
 	return listeningPortOf(r.ports)
+}
+
+// portListening 这个端口现在还在监听吗。
+func (r probeOnceResult) portListening(port int) bool {
+	for _, p := range r.ports {
+		if p.Port == port {
+			return p.Listening
+		}
+	}
+	return false
+}
+
+// judgedPort 判定时真正用到的那个端口 ——
+// 占用者是「本次启动的进程」的那个（在监听的候选里挑）。
+func (r probeOnceResult) judgedPort(baseline map[int]bool) int {
+	for _, p := range r.ports {
+		if p.Listening && p.Owner > 0 && r.hasPID(p.Owner) && !baseline[p.Owner] {
+			return p.Port
+		}
+	}
+	return 0
+}
+
+// ownerOf 某个端口的占用进程号（0 = 拿不到）。
+func (r probeOnceResult) ownerOf(port int) int {
+	for _, p := range r.ports {
+		if p.Port == port {
+			return p.Owner
+		}
+	}
+	return 0
 }
 
 // listeningPortOf 在监听的端口。
@@ -846,7 +943,7 @@ func probeOnce(conn *sshx.Conn, opt ProbeOptions) probeOnceResult {
 //
 // 格式： 端口:是否在监听:HTTP 响应码[:占用进程号]
 //
-// 例： 9500:1:200:129359
+// 例： 9500:1:200:31001
 func parsePortLine(l string) (portState, bool) {
 	parts := strings.Split(l, ":")
 	if len(parts) < 2 {

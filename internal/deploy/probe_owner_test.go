@@ -15,13 +15,13 @@ import (
 // 必须判成没起来。
 func TestJudgePortHeldByOldProcess(t *testing.T) {
 	one := probeOnceResult{
-		pid:  4935,
-		pids: []int{4935, 129359},
+		pid:  31002,
+		pids: []int{31002, 31001},
 		ports: []portState{
-			{Port: 8802, Listening: true, HTTP: "-", Owner: 4935},
+			{Port: 8802, Listening: true, HTTP: "-", Owner: 31002},
 		},
 	}
-	baseline := map[int]bool{4935: true}
+	baseline := map[int]bool{31002: true}
 	alive, reason, _, source := judge(one, baseline)
 	if alive {
 		t.Fatalf("端口被旧进程占着时不能判成就绪（reason=%q）", reason)
@@ -29,7 +29,7 @@ func TestJudgePortHeldByOldProcess(t *testing.T) {
 	if source != "" {
 		t.Fatalf("没就绪时不应有判定来源，实际 %q", source)
 	}
-	if !strings.Contains(reason, "旧进程") || !strings.Contains(reason, "4935") {
+	if !strings.Contains(reason, "旧进程") || !strings.Contains(reason, "31002") {
 		t.Fatalf("判定依据里应当说清是旧进程占着端口: %q", reason)
 	}
 }
@@ -38,13 +38,13 @@ func TestJudgePortHeldByOldProcess(t *testing.T) {
 // 判成就绪。
 func TestJudgePortOwnedByNewProcess(t *testing.T) {
 	one := probeOnceResult{
-		pid:  129359,
-		pids: []int{4935, 129359},
+		pid:  31001,
+		pids: []int{31002, 31001},
 		ports: []portState{
-			{Port: 8802, Listening: true, HTTP: "-", Owner: 129359},
+			{Port: 8802, Listening: true, HTTP: "-", Owner: 31001},
 		},
 	}
-	baseline := map[int]bool{4935: true}
+	baseline := map[int]bool{31002: true}
 	alive, reason, _, source := judge(one, baseline)
 	if !alive {
 		t.Fatalf("本次启动的进程占着端口时应当判成就绪（reason=%q）", reason)
@@ -58,13 +58,13 @@ func TestJudgePortOwnedByNewProcess(t *testing.T) {
 // 但老进程还在跑 —— 不能报成功。
 func TestJudgeUnknownOwnerWithOldProcess(t *testing.T) {
 	one := probeOnceResult{
-		pid:  4935,
-		pids: []int{4935},
+		pid:  31002,
+		pids: []int{31002},
 		ports: []portState{
 			{Port: 8802, Listening: true, HTTP: "-", Owner: 0},
 		},
 	}
-	baseline := map[int]bool{4935: true}
+	baseline := map[int]bool{31002: true}
 	alive, reason, _, _ := judge(one, baseline)
 	if alive {
 		t.Fatalf("老进程还在跑、占用者又认不出来时不能报成功（reason=%q）", reason)
@@ -78,8 +78,8 @@ func TestJudgeUnknownOwnerWithOldProcess(t *testing.T) {
 // 放宽成旧行为：端口在监听就算就绪（别因为权限问题把部署全判失败）。
 func TestJudgeUnknownOwnerNoOldProcess(t *testing.T) {
 	one := probeOnceResult{
-		pid:  129359,
-		pids: []int{129359},
+		pid:  31001,
+		pids: []int{31001},
 		ports: []portState{
 			{Port: 8802, Listening: true, HTTP: "-", Owner: 0},
 		},
@@ -97,18 +97,18 @@ func TestJudgeUnknownOwnerNoOldProcess(t *testing.T) {
 // 判成没起来，并且要说清是哪个 PID。
 func TestJudgeOnlyOldProcess(t *testing.T) {
 	one := probeOnceResult{
-		pid:  4935,
-		pids: []int{4935},
+		pid:  31002,
+		pids: []int{31002},
 		ports: []portState{
 			{Port: 8802, Listening: false, HTTP: "-", Owner: 0},
 		},
 	}
-	baseline := map[int]bool{4935: true}
+	baseline := map[int]bool{31002: true}
 	alive, reason, _, _ := judge(one, baseline)
 	if alive {
 		t.Fatal("只找到旧进程时不能判成就绪")
 	}
-	if !strings.Contains(reason, "旧进程") || !strings.Contains(reason, "4935") {
+	if !strings.Contains(reason, "旧进程") || !strings.Contains(reason, "31002") {
 		t.Fatalf("判定依据里应当说清只找到旧进程: %q", reason)
 	}
 }
@@ -117,8 +117,8 @@ func TestJudgeOnlyOldProcess(t *testing.T) {
 // 也不能算本次启动成功。
 func TestJudgeForeignProcessHoldsPort(t *testing.T) {
 	one := probeOnceResult{
-		pid:  129359,
-		pids: []int{129359},
+		pid:  31001,
+		pids: []int{31001},
 		ports: []portState{
 			{Port: 8802, Listening: true, HTTP: "-", Owner: 777},
 		},
@@ -154,12 +154,12 @@ func TestFatalHintApplicationRunFailed(t *testing.T) {
 // TestProbeOutputRealWorldShape 用**真实格式**的探活输出跑一遍"解析 → 判定"。
 //
 // 这段输出是拿假的 ss / netstat 输出在 Git Bash 里真跑探活脚本得到的：
-//   - 8802 是上一版老进程（PID 4935）占着的；
-//   - 9500 是本次新进程（PID 129359）占着的；
+//   - 8802 是上一版老进程（PID 31002）占着的；
+//   - 9500 是本次新进程（PID 31001）占着的；
 //   - 9600 被一个跟本应用无关的进程（PID 777）占着。
 func TestProbeOutputRealWorldShape(t *testing.T) {
-	out := "__PID__\n4935\n__PIDS__\n4935 129359\n__PORTS__\n" +
-		"8080:0:000:\n8802:1:000:4935\n9500:1:000:129359\n__HTTP__\n-\n"
+	out := "__PID__\n31002\n__PIDS__\n31002 31001\n__PORTS__\n" +
+		"8080:0:000:\n8802:1:000:31002\n9500:1:000:31001\n__HTTP__\n-\n"
 	r := parseProbeOutput(out)
 	if len(r.pids) != 2 {
 		t.Fatalf("同名进程列表解析错误: %+v", r.pids)
@@ -168,7 +168,7 @@ func TestProbeOutputRealWorldShape(t *testing.T) {
 		t.Fatalf("端口段应当解析出 3 个，实际 %d", len(r.ports))
 	}
 	// 9500 是本次新进程占着的 → 判就绪。
-	alive, reason, _, source := judge(r, map[int]bool{4935: true})
+	alive, reason, _, source := judge(r, map[int]bool{31002: true})
 	if !alive {
 		t.Fatalf("本次新进程占着 9500 时应当判成就绪（reason=%q）", reason)
 	}
@@ -178,12 +178,12 @@ func TestProbeOutputRealWorldShape(t *testing.T) {
 
 	// 只剩老进程占着的 8802（新进程起来就退了）→ 判失败，并说清是谁占着。
 	r2 := parseProbeOutput(strings.Replace(out,
-		"8802:1:000:4935\n9500:1:000:129359\n", "8802:1:000:4935\n", 1))
-	alive2, reason2, _, _ := judge(r2, map[int]bool{4935: true})
+		"8802:1:000:31002\n9500:1:000:31001\n", "8802:1:000:31002\n", 1))
+	alive2, reason2, _, _ := judge(r2, map[int]bool{31002: true})
 	if alive2 {
 		t.Fatalf("只剩旧进程占着端口时不能判成就绪（reason=%q）", reason2)
 	}
-	if !strings.Contains(reason2, "4935") {
+	if !strings.Contains(reason2, "31002") {
 		t.Fatalf("判定依据里应当带上占着端口的旧进程号: %q", reason2)
 	}
 }
@@ -206,15 +206,15 @@ func TestJudgeNoBaselineBehavesLikeBefore(t *testing.T) {
 
 // TestFreshPID 挑出的是部署之后才起来的那个进程。
 func TestFreshPID(t *testing.T) {
-	one := probeOnceResult{pid: 4935, pids: []int{4935, 129359}}
-	baseline := map[int]bool{4935: true}
-	if got := one.freshPID(baseline); got != 129359 {
-		t.Fatalf("应当挑出新起的进程 129359，实际 %d", got)
+	one := probeOnceResult{pid: 31002, pids: []int{31002, 31001}}
+	baseline := map[int]bool{31002: true}
+	if got := one.freshPID(baseline); got != 31001 {
+		t.Fatalf("应当挑出新起的进程 31001，实际 %d", got)
 	}
 	if one.oldAlive(baseline) != true {
 		t.Fatal("老进程还在时 oldAlive 应当为真")
 	}
-	only := probeOnceResult{pid: 4935, pids: []int{4935}}
+	only := probeOnceResult{pid: 31002, pids: []int{31002}}
 	if got := only.freshPID(baseline); got != 0 {
 		t.Fatalf("只有旧进程时不该有新进程，实际 %d", got)
 	}
@@ -264,22 +264,22 @@ func TestFatalAfterStartNoSuccess(t *testing.T) {
 // TestParseProbeOutputOwnerAndPids 解析时要认得出"所有同名进程"和"端口的占用者"。
 func TestParseProbeOutputOwnerAndPids(t *testing.T) {
 	out := "__PID__\n" +
-		"4935\n" +
+		"31002\n" +
 		"__PIDS__\n" +
-		"4935 129359\n" +
+		"31002 31001\n" +
 		"__PORTS__\n" +
-		"8802:1:-:4935\n" +
+		"8802:1:-:31002\n" +
 		"9000:0:-:\n" +
 		"__HTTP__\n" +
 		"-\n"
 	r := parseProbeOutput(out)
-	if len(r.pids) != 2 || r.pids[0] != 4935 || r.pids[1] != 129359 {
+	if len(r.pids) != 2 || r.pids[0] != 31002 || r.pids[1] != 31001 {
 		t.Fatalf("同名进程列表解析错误: %+v", r.pids)
 	}
 	if len(r.ports) != 2 {
 		t.Fatalf("端口段应当解析出 2 个，实际 %d", len(r.ports))
 	}
-	if r.ports[0].Owner != 4935 {
+	if r.ports[0].Owner != 31002 {
 		t.Fatalf("端口占用者解析错误: %+v", r.ports[0])
 	}
 	if r.ports[1].Owner != 0 {
@@ -319,6 +319,33 @@ func TestProbeCommandHasPortOwner(t *testing.T) {
 	}
 }
 
+// TestJudgePortOwnedByFreshProcessReturnsAlive 端口在监听、占着它的是本次新起的进程 ——
+// 判就绪。
+//
+// **但这恰恰是假成功的入口**：真机案例（2026-12-08 15:46）里，
+// 新实例绑上 9500 之后 23 秒才因为 Bean 循环依赖崩掉 ——
+// 端口是通的，应用根本没起来。
+//
+// 所以光靠这一条判成功不够，后面还有一道「稳定观察期」（settle.go）：
+// 端口起来之后还得撑住，进程退了就算失败。
+func TestJudgePortOwnedByFreshProcessReturnsAlive(t *testing.T) {
+	one := probeOnceResult{
+		pid:  31001,
+		pids: []int{31001},
+		ports: []portState{
+			{Port: 9500, Listening: true, HTTP: "000", Owner: 31001},
+		},
+	}
+	baseline := map[int]bool{}
+	alive, reason, _, source := judge(one, baseline)
+	if !alive {
+		t.Fatalf("本次启动的进程占着端口时 judge 应当判就绪（reason=%q）", reason)
+	}
+	if source != "port" {
+		t.Fatalf("判定来源应当是 port，实际 %q", source)
+	}
+}
+
 // TestBaselineSet 基线集合的构造。
 func TestBaselineSet(t *testing.T) {
 	if baselineSet(nil) != nil {
@@ -339,15 +366,15 @@ func TestBaselineSet(t *testing.T) {
 // TestJudgeHTTPAnsweredByOldProcess 健康检查有响应，但应答的是旧进程 —— 不能判成功。
 func TestJudgeHTTPAnsweredByOldProcess(t *testing.T) {
 	one := probeOnceResult{
-		pid:      129359,
-		pids:     []int{4935, 129359},
+		pid:      31001,
+		pids:     []int{31002, 31001},
 		http:     "200",
 		httpPort: 8080,
 		ports: []portState{
-			{Port: 8080, Listening: true, HTTP: "200", Owner: 4935},
+			{Port: 8080, Listening: true, HTTP: "200", Owner: 31002},
 		},
 	}
-	baseline := map[int]bool{4935: true}
+	baseline := map[int]bool{31002: true}
 	alive, reason, _, _ := judge(one, baseline)
 	if alive {
 		t.Fatalf("应答的是旧进程时不能判成就绪（reason=%q）", reason)
@@ -360,15 +387,15 @@ func TestJudgeHTTPAnsweredByOldProcess(t *testing.T) {
 // TestJudgeHTTPAnsweredByNewProcess 应答的是本次启动的进程 —— 判成功。
 func TestJudgeHTTPAnsweredByNewProcess(t *testing.T) {
 	one := probeOnceResult{
-		pid:      129359,
-		pids:     []int{4935, 129359},
+		pid:      31001,
+		pids:     []int{31002, 31001},
 		http:     "200",
 		httpPort: 8080,
 		ports: []portState{
-			{Port: 8080, Listening: true, HTTP: "200", Owner: 129359},
+			{Port: 8080, Listening: true, HTTP: "200", Owner: 31001},
 		},
 	}
-	baseline := map[int]bool{4935: true}
+	baseline := map[int]bool{31002: true}
 	alive, reason, _, source := judge(one, baseline)
 	if !alive {
 		t.Fatalf("本次启动的进程在应答时应当判成就绪（reason=%q）", reason)
@@ -382,12 +409,12 @@ func TestJudgeHTTPAnsweredByNewProcess(t *testing.T) {
 // 端口归别的程序管），但部署前就有同名进程还活着 —— 也不能凭这个判成功。
 func TestJudgeHTTPUnattributableWithOldProcess(t *testing.T) {
 	one := probeOnceResult{
-		pid:      129359,
-		pids:     []int{4935, 129359},
+		pid:      31001,
+		pids:     []int{31002, 31001},
 		http:     "200",
 		httpPort: 80, // 不在候选端口里 → 认不出占用者
 	}
-	baseline := map[int]bool{4935: true}
+	baseline := map[int]bool{31002: true}
 	alive, reason, _, _ := judge(one, baseline)
 	if alive {
 		t.Fatalf("认不出应答的是谁、而老进程还活着时不能报成功（reason=%q）", reason)
@@ -400,8 +427,8 @@ func TestJudgeHTTPUnattributableWithOldProcess(t *testing.T) {
 // TestJudgeHTTPNormalNoOldProcess 一切正常（没有旧进程）—— 健康检查照常判成功。
 func TestJudgeHTTPNormalNoOldProcess(t *testing.T) {
 	one := probeOnceResult{
-		pid:      129359,
-		pids:     []int{129359},
+		pid:      31001,
+		pids:     []int{31001},
 		http:     "200",
 		httpPort: 8080,
 	}

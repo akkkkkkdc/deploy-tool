@@ -73,7 +73,7 @@ func fakeBin(t *testing.T, sh, dir string, files map[string]string) string {
 const fakeSS = `#!/bin/sh
 cat <<'EOF'
 State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
-LISTEN 0      4096   0.0.0.0:9500       0.0.0.0:*         users:(("java",pid=129359,fd=46))
+LISTEN 0      4096   0.0.0.0:9500       0.0.0.0:*         users:(("java",pid=31001,fd=46))
 EOF
 `
 
@@ -142,8 +142,8 @@ func TestProbeScriptKeepsPortsMarker(t *testing.T) {
 	if !got.Listening {
 		t.Errorf("9500 应当是在监听的")
 	}
-	if got.Owner != 129359 {
-		t.Errorf("9500 的占用进程应当是 129359，实际 %d", got.Owner)
+	if got.Owner != 31001 {
+		t.Errorf("9500 的占用进程应当是 31001，实际 %d", got.Owner)
 	}
 
 	// 日志正文也不能被吃掉。
@@ -267,8 +267,8 @@ func TestProbeScriptPortFromLog(t *testing.T) {
 	if !got.Listening {
 		t.Errorf("9500 应当是在监听的")
 	}
-	if got.Owner != 129359 {
-		t.Errorf("9500 的占用进程应当是 129359，实际 %d", got.Owner)
+	if got.Owner != 31001 {
+		t.Errorf("9500 的占用进程应当是 31001，实际 %d", got.Owner)
 	}
 }
 

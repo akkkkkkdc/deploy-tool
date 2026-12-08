@@ -166,7 +166,7 @@ func portsText(ports []int) string {
 	return strings.Join(out, ", ")
 }
 
-// pidsText 把进程号列表写成 "129359, 129360"。
+// pidsText 把进程号列表写成 "31001, 129360"。
 func pidsText(pids []int) string {
 	out := make([]string, 0, len(pids))
 	for _, p := range pids {
