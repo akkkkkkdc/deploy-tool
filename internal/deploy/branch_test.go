@@ -57,7 +57,9 @@ func newBranchRepo(t *testing.T) string {
 	return dir
 }
 
-// TestResolveBuildDirSameBranch 选的就是当前分支 —— 就地打包，什么都不该变。
+// TestResolveBuildDirSameBranch 选的就是当前分支 —— 打包在**工作目录的副本**里做，
+// 副本里要带上你本地没提交的改动（跟以前就地打包的产物一样），
+// 但绝不能在用户自己的工作目录里跑（会跟 IDE 抢 target/）。
 func TestResolveBuildDirSameBranch(t *testing.T) {
 	dir := newBranchRepo(t)
 	var logs []string
@@ -70,8 +72,16 @@ func TestResolveBuildDirSameBranch(t *testing.T) {
 		t.Fatalf("不该报错：%v", err)
 	}
 	defer cleanup()
-	if got != dir {
-		t.Fatalf("同分支应当就地打包，实际 %q", got)
+	if got == dir {
+		t.Fatal("打包不该在用户的工作目录里跑")
+	}
+	// 副本里要有未提交的改动
+	if _, err := os.Stat(filepath.Join(got, "wip.txt")); err != nil {
+		t.Fatalf("副本里应当带上未提交的文件：%v", err)
+	}
+	// 用户的工作目录原样不动
+	if _, err := os.Stat(filepath.Join(dir, "wip.txt")); err != nil {
+		t.Fatalf("用户的未提交文件不该被动：%v", err)
 	}
 }
 
@@ -146,7 +156,8 @@ func TestFindJarInExportedBranch(t *testing.T) {
 	}
 }
 
-// TestResolveBuildDirNoBranch 没选分支 —— 老行为，就地打包。
+// TestResolveBuildDirNoBranch 没选分支 —— 复制当前工作目录到临时副本，
+// 不在用户的工作目录里跑。
 func TestResolveBuildDirNoBranch(t *testing.T) {
 	dir := newBranchRepo(t)
 	logf := func(level, format string, a ...any) {}
@@ -156,12 +167,15 @@ func TestResolveBuildDirNoBranch(t *testing.T) {
 		t.Fatalf("不该报错：%v", err)
 	}
 	defer cleanup()
-	if got != dir {
-		t.Fatalf("没选分支应当就地打包，实际 %q", got)
+	if got == dir {
+		t.Fatalf("没选分支也不该在用户的工作目录里跑，实际 %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(got, "wip.txt")); err != nil {
+		t.Fatalf("副本里应当带上未提交的文件：%v", err)
 	}
 }
 
-// TestResolveBuildDirNotARepo 不是 Git 仓库 —— 退回就地打包，不该拦人。
+// TestResolveBuildDirNotARepo 不是 Git 仓库 —— 退回复制工作目录，不该拦人。
 func TestResolveBuildDirNotARepo(t *testing.T) {
 	dir := t.TempDir()
 	var logs []string
@@ -174,8 +188,8 @@ func TestResolveBuildDirNotARepo(t *testing.T) {
 		t.Fatalf("不是仓库不该报错：%v", err)
 	}
 	defer cleanup()
-	if got != dir {
-		t.Fatalf("应当退回就地打包，实际 %q", got)
+	if got == dir {
+		t.Fatalf("应当复制到临时目录，实际还是 %q", got)
 	}
 	if len(logs) == 0 {
 		t.Fatal("应当记一条日志说明为什么没用分支")
@@ -200,23 +214,30 @@ func TestResolveBuildDirMissingBranch(t *testing.T) {
 	}
 }
 
-// TestPlanBranchBuild 判断「这次要不要导分支副本」。
+// TestPlanBranchBuild 判断「这次打包在哪儿做」。
 //
-// 步骤条上「分支副本」那一格是**按这个判断结果**决定的，
-// 所以判断必须准：同分支不该多出那一格，跨分支必须有。
+// 步骤条上「临时副本」那一格是**按这个判断结果**决定的，所以判断必须准：
+// 跨分支必须是导出分支（内容 = 该分支已提交的部分），
+// 其余情况都是复制工作目录（内容 = 你当前工作目录，含未提交改动）。
 func TestPlanBranchBuild(t *testing.T) {
 	dir := newBranchRepo(t) // 当前在 main，还有个 feature 分支
 
-	// 没指定分支 —— 不导
+	// 没指定分支 —— 复制工作目录
 	p := planBranchBuild(store.App{}, dir)
 	if p.NeedExport {
-		t.Error("没指定分支就不该导副本")
+		t.Error("没指定分支就不该导分支副本")
+	}
+	if !p.NeedCopy {
+		t.Error("没指定分支应当复制工作目录")
 	}
 
-	// 就是当前分支 —— 不导（就地打包，带上你本地没提交的改动）
+	// 就是当前分支 —— 复制工作目录（带上你本地没提交的改动）
 	p = planBranchBuild(store.App{Branch: "main"}, dir)
 	if p.NeedExport {
-		t.Error("同分支不该导副本")
+		t.Error("同分支不该导分支副本")
+	}
+	if !p.NeedCopy {
+		t.Error("同分支应当复制工作目录")
 	}
 	if p.Current != "main" {
 		t.Errorf("当前分支读错了：%q", p.Current)
@@ -225,19 +246,25 @@ func TestPlanBranchBuild(t *testing.T) {
 		t.Error("同分支也该有一句说明，界面上要显示")
 	}
 
-	// 别的分支 —— 要导
+	// 别的分支 —— 导出分支副本
 	p = planBranchBuild(store.App{Branch: "feature"}, dir)
 	if !p.NeedExport {
 		t.Error("跨分支应当导副本")
+	}
+	if p.NeedCopy {
+		t.Error("跨分支不该再复制工作目录")
 	}
 	if p.Current != "main" || p.Target != "feature" {
 		t.Errorf("分支读错了：本地 %q 目标 %q", p.Current, p.Target)
 	}
 
-	// 不是仓库 —— 不导，也不拦人
+	// 不是仓库 —— 复制工作目录，不拦人
 	p = planBranchBuild(store.App{Branch: "feature"}, t.TempDir())
 	if p.NeedExport {
 		t.Error("不是仓库不该导副本")
+	}
+	if !p.NeedCopy {
+		t.Error("不是仓库应当复制工作目录")
 	}
 	if p.Warn == "" {
 		t.Error("读不到分支应当给一句警告")

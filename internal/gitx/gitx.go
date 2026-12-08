@@ -178,6 +178,52 @@ func CurrentBranch(dir string) (string, error) {
 	return "HEAD", nil
 }
 
+// RepoRoot 读目录所在仓库的根目录。
+//
+// 不是仓库（或者没装 git）时返回空串 —— 不是错误，
+// 调用方退回「就按这个目录处理」。
+func RepoRoot(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return ""
+	}
+	out, err := run(git, dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return ""
+	}
+	root := filepath.Clean(filepath.FromSlash(strings.TrimSpace(out)))
+	if root == "" {
+		return ""
+	}
+	return root
+}
+
+// RepoPrefix 读目录相对于仓库根的位置（形如 "svc/app"，仓库根本身返回空串）。
+//
+// 用 git 自己算（rev-parse --show-prefix），不要自己算相对路径：
+// git 报的是长路径，用户给的可能是 8.3 短路径
+// （C:\Users\demo-u~1\... vs C:\Users\demo-user\...），两者字符串不同，
+// 硬算会得到一串 ".."，拼回去正好落回仓库自己。
+func RepoPrefix(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return ""
+	}
+	out, err := run(git, dir, "rev-parse", "--show-prefix")
+	if err != nil {
+		return ""
+	}
+	return strings.Trim(strings.TrimSpace(out), "/")
+}
+
 // CommitOf 读某个分支当前指向的提交号（短的，8 位）。
 //
 // 用途：把"这次打的包对应哪个提交"写进部署日志。

@@ -1,0 +1,177 @@
+package deploy
+
+import (
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"deploytool/internal/gitx"
+)
+
+// 工作目录副本。
+//
+// 为什么需要它：**就地打包**会在用户自己的工作目录里跑 mvn package ——
+// 默认还带 clean，会把 target/ 整个删掉。用户开着 IDEA 的时候，
+// 这就是在跟 IDE 抢同一个目录：IDE 刚编出来的 class 被删掉，
+// 两边同时写 target/classes，打出来的包可能是半成品。
+//
+// 所以现在**一律在临时副本里编译**：
+//   - 选了别的分支 → 复制该分支的已提交内容（git archive，见 gitx.ExportBranch）；
+//   - 没选分支 / 选的就是当前分支 / 不是 Git 仓库 → 复制当前工作目录。
+//
+// 两种情况下**产物内容跟以前一样**，只是不再碰用户的工作目录。
+//
+// 复制工作目录而不是用 git archive，是为了让"你本地还没提交的改动"照样进包 ——
+// 就地打包时 Maven 看得到的就是整个工作目录，语义不能变。
+
+// workCopySkipDirs 复制时不带过去的目录名。
+//
+// .git         —— 副本里不需要版本库
+// target       —— 编译产物；带过去只会浪费空间，还可能把 IDE 的半成品带进副本
+// .idea/.gradle —— IDE / 构建工具的私有目录
+var workCopySkipDirs = map[string]bool{
+	".git":         true,
+	"target":       true,
+	".idea":        true,
+	".gradle":      true,
+	".svn":         true,
+	".hg":          true,
+	"node_modules": true,
+}
+
+// CopyWorkTree 把项目目录复制到临时目录，返回副本里的**项目目录**与清理函数。
+//
+// 复制源尽量取仓库根目录 —— 多模块工程的父 pom 在项目目录外面
+// （`../pom.xml`），只复制项目目录会让 maven 找不到它、构建直接失败。
+// 取到仓库根时，副本里项目的相对位置跟原来一模一样。
+//
+// 清理函数返回删除失败的错误 —— Maven 的 java 子进程可能还占着那些文件，
+// 删不掉就该告诉用户，别让临时目录越积越多。
+func CopyWorkTree(projectPath string) (string, func() error, error) {
+	noop := func() error { return nil }
+	src := strings.TrimSpace(projectPath)
+	if src == "" {
+		return "", noop, fmt.Errorf("没有填本地项目路径")
+	}
+	st, err := os.Stat(src)
+	if err != nil || !st.IsDir() {
+		return "", noop, fmt.Errorf("本地项目路径不存在或不是一个目录：%s", src)
+	}
+
+	// 复制源：项目在仓库里就复制整个仓库，项目在仓库外就只复制它自己。
+	//
+	// 项目在仓库里的相对位置**让 git 自己报**（rev-parse --show-prefix）——
+	// 用户给的路径可能是 8.3 短路径，自己算相对路径会算错。
+	copySrc := src
+	prefix := ""
+	if root := gitx.RepoRoot(src); root != "" {
+		if p := gitx.RepoPrefix(src); p != "" {
+			copySrc = root
+			prefix = p
+		}
+	}
+
+	base, err := os.MkdirTemp("", "dtw")
+	if err != nil {
+		return "", noop, fmt.Errorf("创建临时目录失败：%w", err)
+	}
+	cleanup := func() error { return os.RemoveAll(base) }
+	tree := filepath.Join(base, "tree")
+	if err := copyTree(copySrc, tree); err != nil {
+		_ = cleanup()
+		return "", noop, fmt.Errorf("复制工作目录失败：%w", err)
+	}
+
+	// 副本里的项目目录：跟原来相对于复制源的相对位置一致。
+	dst := tree
+	if prefix != "" {
+		dst = filepath.Join(tree, filepath.FromSlash(prefix))
+		if st, err := os.Stat(dst); err != nil || !st.IsDir() {
+			_ = cleanup()
+			return "", noop, fmt.Errorf("副本里找不到项目目录：%s", dst)
+		}
+	}
+	return dst, cleanup, nil
+}
+
+// copyTree 递归复制目录。
+func copyTree(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, rerr := filepath.Rel(src, path)
+		if rerr != nil {
+			return rerr
+		}
+		if rel == "." {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if workCopySkipDirs[name] {
+				return fs.SkipDir
+			}
+			return os.MkdirAll(filepath.Join(dst, rel), 0o755)
+		}
+		if workCopySkipDirs[name] {
+			return nil
+		}
+		return copyEntry(path, filepath.Join(dst, rel), d)
+	})
+}
+
+// copyEntry 复制一个文件。
+//
+// 符号链接不直接建链接 —— Windows 上创建链接要管理员权限，
+// 很多机器没这个权限。这里把链接指向的文件内容拷过去，编译结果一样。
+func copyEntry(src, dst string, d fs.DirEntry) error {
+	info, err := d.Info()
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(src)
+		if err != nil {
+			return err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(src), target)
+		}
+		st, err := os.Stat(target)
+		if err != nil || !st.Mode().IsRegular() {
+			// 链接指向的东西没了或者不是普通文件 —— 跳过，别让整个复制失败。
+			return nil
+		}
+		return copyPlainFile(target, dst, st.Mode().Perm())
+	}
+	if !info.Mode().IsRegular() {
+		// 设备文件、socket 之类的复制不了也没意义 —— 跳过。
+		return nil
+	}
+	return copyPlainFile(src, dst, info.Mode().Perm())
+}
+
+// copyPlainFile 复制一个普通文件，保留权限位（mvnw 这类脚本要可执行）。
+func copyPlainFile(src, dst string, mode fs.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode.Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}

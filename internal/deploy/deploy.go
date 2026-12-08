@@ -278,7 +278,7 @@ func Run(ctx context.Context, opt Options) Result {
 	plan := branchPlan{}
 	if needsBuild {
 		plan = planBranchBuild(app, projectPath)
-		if plan.NeedExport {
+		if plan.NeedExport || plan.NeedCopy {
 			totalSteps++
 		}
 	}
@@ -339,16 +339,21 @@ func Run(ctx context.Context, opt Options) Result {
 			logf("ok", "  分支副本就绪：%s（耗时 %.1f 秒）", bp, time.Since(t0).Seconds())
 			logf("info", "  本次打出来的包 = 「%s」分支**已提交**的内容 —— "+
 				"你在本地还没提交的改动不会进到包里", plan.Target)
+		} else if plan.NeedCopy {
+			progress(6, PhaseBranch)
+			logf("info", "[%d/%d] 复制工作目录到临时副本（不碰你的工作目录）…", next(), totalSteps)
+			t0 := time.Now()
+			bp, cleanup, err := applyBranchPlan(projectPath, plan, logf)
+			if err != nil {
+				return fail(log, progress, curPhase, "%s", err.Error())
+			}
+			defer cleanup()
+			buildPath = bp
+			logf("ok", "  工作副本就绪：%s（耗时 %.1f 秒）", bp, time.Since(t0).Seconds())
+			logf("info", "  本次打出来的包 = 你当前工作目录的内容（**含还没提交的改动**）；"+
+				"打包在副本里做，你的 target/ 不会被清掉，也不跟 IDE 抢同一个目录")
 		} else {
 			logBranchPlan(plan, logf)
-			// 就地打包 = 在用户自己的工作目录里跑 mvn package。
-			// 全量构建还会先 clean 掉 target/ —— 用户开着 IDEA 的时候，
-			// 这就是在跟 IDE 抢同一个目录，出来的包可能是半成品。
-			if !opt.Settings.MavenIncremental {
-				logf("warn", "  注意：这次是在你的工作目录里直接打包（%s），而且是全量构建（会先 clean 掉 target/）—— "+
-					"开着 IDEA 的话建议先关掉它，或者给这个应用指定一个「部署分支」，让工具在临时副本里编译",
-					projectPath)
-			}
 		}
 
 		progress(12, PhaseMaven)
@@ -955,31 +960,39 @@ func mavenEnv(base []string, jdkHome string) []string {
 
 // ─── 分支打包 ────────────────────────────────────────────────────────────────
 
-// branchPlan 这次打包要不要先把目标分支导到临时目录。
+// branchPlan 这次打包要在哪个目录里做。
 //
-// 判断和导出分成两步：判断很便宜（读一次 git 分支），导出很贵
-// （git archive + 解压，几秒到几十秒）。步骤条上要不要多出「分支副本」
-// 这一格，取决于判断的结果，所以判断必须发生在部署开始之前。
+// 判断和准备分成两步：判断很便宜（读一次 git 分支），准备很贵
+// （导出分支要几秒到几十秒；复制工作目录要几秒）。步骤条上要不要多出
+// 「临时副本」这一格，取决于判断的结果，所以判断必须发生在部署开始之前。
 type branchPlan struct {
-	// NeedExport 这次要不要先把目标分支导到临时目录。
+	// NeedExport 这次要不要用 git archive 把目标分支导到临时目录。
+	//
+	// 只有「选的分支跟本地当前分支不一样」时才需要。
 	NeedExport bool
+	// NeedCopy 这次要不要把当前工作目录复制到临时目录。
+	//
+	// 没指定分支、选的就是当前分支、或者这个目录不是 Git 仓库时用它 ——
+	// 打包在副本里做，**不碰用户的工作目录**（免得跟 IDE 抢 target/）。
+	NeedCopy bool
 	// Current 本地当前分支（读得到才有值）。
 	Current string
 	// Target 目标分支 —— 应用里配的那个。
 	Target string
-	// Reason 为什么不用分支副本（说给用户听的一句话）。
+	// Reason 为什么这么准备（说给用户听的一句话）。
 	Reason string
 	// Warn 读分支时出的问题（不是仓库 / 没装 git）—— 不拦人，只是说一声。
 	Warn string
 }
 
-// planBranchBuild 判断这次打包要不要用分支副本。
+// planBranchBuild 判断这次打包要在哪儿做。
 //
-// 只判断，不导出。任何读不到的情况都退回「就地打包」，绝不拦着用户部署。
+// 只判断，不准备。任何读不到的情况都退回「复制工作目录」，绝不拦着用户部署。
 func planBranchBuild(app store.App, projectPath string) branchPlan {
 	p := branchPlan{Target: strings.TrimSpace(app.Branch)}
 	if p.Target == "" {
-		p.Reason = "未指定部署分支，直接用当前工作目录打包。"
+		p.Reason = "未指定部署分支，复制当前工作目录到临时副本后打包（含你本地没提交的改动）。"
+		p.NeedCopy = true
 		return p
 	}
 	cur, err := gitx.CurrentBranch(projectPath)
@@ -987,51 +1000,69 @@ func planBranchBuild(app store.App, projectPath string) branchPlan {
 		// 不是仓库 / 没装 git —— 选不了分支而已，不该拦人。
 		p.Warn = fmt.Sprintf("读不到分支信息（%v），改用当前目录内容打包", err)
 		p.Reason = "本次按「" + p.Target + "」分支打包。"
+		p.NeedCopy = true
 		return p
 	}
 	p.Current = cur
 	if cur == p.Target {
-		p.Reason = "本地就在「" + p.Target + "」分支上，直接用当前工作目录打包。"
+		p.Reason = "本地就在「" + p.Target + "」分支上，复制当前工作目录到临时副本后打包（含你本地没提交的改动）。"
+		p.NeedCopy = true
 		return p
 	}
 	p.NeedExport = true
 	return p
 }
 
-// applyBranchPlan 按计划导出分支副本，返回导出目录与清理函数。
+// applyBranchPlan 按计划准备打包目录，返回该目录与清理函数。
 //
-// NeedExport 为 false 时原样返回 projectPath（就地打包，老行为）。
+// 两种准备方式：
+//   - NeedExport：git archive 导出目标分支的已提交内容；
+//   - NeedCopy：复制当前工作目录（含未提交的改动）。
+//
+// 两种都在临时目录里做 —— 用户的工作目录一点没动，
+// 不会再跟 IDE 抢同一个 target/。
 func applyBranchPlan(projectPath string, plan branchPlan, logf func(level, format string, a ...any)) (string, func(), error) {
 	noop := func() {}
-	if !plan.NeedExport {
+	switch {
+	case plan.NeedExport:
+		dir, cleanup, err := gitx.ExportBranch(projectPath, plan.Target)
+		if err != nil {
+			return "", noop, err
+		}
+		// 临时目录删不掉（部署中途取消、maven 的 java 子进程还占着文件）时
+		// 说一声 —— 不然 %TEMP% 里会越积越多。
+		return dir, func() {
+			if err := cleanup(); err != nil {
+				logf("warn", "临时目录没删干净（%v）：%s", err, dir)
+			}
+		}, nil
+	case plan.NeedCopy:
+		dir, cleanup, err := CopyWorkTree(projectPath)
+		if err != nil {
+			return "", noop, err
+		}
+		return dir, func() {
+			if err := cleanup(); err != nil {
+				logf("warn", "临时目录没删干净（%v）：%s", err, dir)
+			}
+		}, nil
+	default:
 		return projectPath, noop, nil
 	}
-	dir, cleanup, err := gitx.ExportBranch(projectPath, plan.Target)
-	if err != nil {
-		return "", noop, err
-	}
-	// 临时目录删不掉（部署中途取消、maven 的 java 子进程还占着文件）时
-	// 说一声 —— 不然 %TEMP% 里会越积越多。
-	return dir, func() {
-		if err := cleanup(); err != nil {
-			logf("warn", "临时目录没删干净（%v）：%s", err, dir)
-		}
-	}, nil
 }
 
 // resolveBuildDir 决定 Maven 在哪个目录里跑，返回该目录与清理函数。
 //
-// 应用可以指定一个分支。指定分支和当前分支**不一样**时，把该分支的已提交内容
-// 导出到临时目录，在那儿跑 Maven —— 用户的工作目录一点没动：
-// 不切分支、不 stash、不碰 .git，正在改的东西原样保留。
+// **一律在临时副本里编译**，用户的工作目录一点没动：
+// 不切分支、不 stash、不碰 .git，正在改的东西原样保留，
+// 也不会跟 IDE 抢同一个 target/（默认的全量构建会先 clean 掉 target/）。
 //
-// 这正是用户问的那个场景：「本地在 B 分支改东西，程序里选了 A 分支，
-// 能不能打出 A 分支的 jar？」—— 能，而且不用先把本地切过去。
-//
-// 几种情况都退回就地打包（老行为），绝不拦着用户部署：
-//   - 没指定分支；
-//   - 指定的分支就是当前分支（就地打包，包含你本地的未提交改动）；
-//   - 这个目录不是 Git 仓库 / 本机没装 git。
+// 两种副本：
+//   - 指定的分支跟当前分支**不一样** → git archive 导出该分支的已提交内容。
+//     这正是用户问的那个场景：「本地在 B 分支改东西，程序里选了 A 分支，
+//     能不能打出 A 分支的 jar？」—— 能，而且不用先把本地切过去。
+//   - 没指定分支 / 选的就是当前分支 / 不是 Git 仓库 → 复制当前工作目录
+//     （**含你本地没提交的改动**，跟以前就地打包的产物一样）。
 func resolveBuildDir(app store.App, projectPath string, logf func(level, format string, a ...any)) (string, func(), error) {
 	plan := planBranchBuild(app, projectPath)
 	logBranchPlan(plan, logf)
