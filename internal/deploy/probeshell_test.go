@@ -220,6 +220,58 @@ func TestBaselineScriptRuns(t *testing.T) {
 	}
 }
 
+// TestProbeScriptPortFromLog 应用配置里没填服务端口（probe_port = 0）时，
+// 候选端口要从**日志里应用自报的端口**来拿 —— 这是最常见的一种配置。
+//
+// 候选端口有三个来源：用户填的端口、日志里自报的端口、本次进程持有的端口。
+// 第二个来源以前没有用例盖着，这里补上。
+func TestProbeScriptPortFromLog(t *testing.T) {
+	sh := findShell()
+	if sh == "" {
+		t.Skip("找不到 POSIX shell，跳过")
+	}
+	base := t.TempDir()
+	bin := fakeBin(t, sh, base, map[string]string{"ss": fakeSS, "netstat": fakeNetstat})
+
+	deployDir := filepath.Join(base, "probe-dir")
+	if err := os.MkdirAll(deployDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 日志里自报端口 —— Spring Boot 的典型输出。
+	logBody := "2026-12-08 10:00:00 INFO  Tomcat started on port 9500 (http)\n" +
+		"2026-12-08 10:00:01 INFO  Started App in 8.2 seconds"
+	if err := os.WriteFile(filepath.Join(deployDir, "app.log"), []byte(logBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 注意 Port 故意是 0：用户没填服务端口。
+	opt := ProbeOptions{
+		Dir:     shellPath(t, sh, deployDir),
+		JarName: "app.jar",
+	}
+	cmd := "export PATH=" + shQuote(bin) + ":$PATH; " + probeCommand(opt)
+	out, err := runShell(t, sh, base, cmd)
+	if err != nil {
+		t.Fatalf("探活脚本跑挂了：%v\n输出：\n%s", err, out)
+	}
+	r := parseProbeOutput(out)
+	var got portState
+	for _, p := range r.ports {
+		if p.Port == 9500 {
+			got = p
+		}
+	}
+	if got.Port == 0 {
+		t.Fatalf("没填服务端口时，应当从日志里自报的端口认出来：%+v\n%s", r.ports, out)
+	}
+	if !got.Listening {
+		t.Errorf("9500 应当是在监听的")
+	}
+	if got.Owner != 129359 {
+		t.Errorf("9500 的占用进程应当是 129359，实际 %d", got.Owner)
+	}
+}
+
 // containsLine 判断某一行去掉首尾空白后是否正好等于 want。
 func containsLine(out, want string) bool {
 	for _, line := range strings.Split(out, "\n") {

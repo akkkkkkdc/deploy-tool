@@ -503,12 +503,15 @@ func (r probeOnceResult) oldAlive(baseline map[int]bool) bool {
 // 根本不是本次启动的应用）。认不出应答的是谁时，只要部署前就有同名进程
 // 还活着就不敢凭这个判成功 —— 这跟端口那一层的口径一致。
 func (r probeOnceResult) httpStale(baseline map[int]bool) string {
+	// 认得出应答的是谁，就按「是谁」下结论；认不出才走下面的兜底。
+	attributed := false
 	if r.httpPort > 0 {
 		for _, p := range r.ports {
 			if p.Port != r.httpPort {
 				continue
 			}
 			if p.Owner > 0 {
+				attributed = true
 				if baseline[p.Owner] {
 					return fmt.Sprintf(
 						"健康检查有响应，但应答的是部署前就存在的旧进程（PID %d）—— 本次启动的进程没有起来",
@@ -522,6 +525,10 @@ func (r probeOnceResult) httpStale(baseline map[int]bool) string {
 			}
 			break
 		}
+	}
+	if attributed {
+		// 应答的就是本次启动的进程（或就是它自己），没问题。
+		return ""
 	}
 	// 认不出应答的是谁 —— 部署前就有同名进程还活着时，不能凭这个判成功。
 	if r.oldAlive(baseline) {

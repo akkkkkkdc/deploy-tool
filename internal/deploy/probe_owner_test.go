@@ -329,3 +329,106 @@ func TestBaselineSet(t *testing.T) {
 		t.Fatalf("基线集合构造错误: %+v", m)
 	}
 }
+
+// ── 健康检查这一路 ──────────────────────────────────────────────────────────
+//
+// 老配置里填了健康检查地址、上一版的老进程还占着那个端口时，
+// 老进程会**替新进程应答 2xx** —— 照着它报「部署成功」，
+// 新版本其实已经起不来。这跟端口那一层是同一个洞。
+
+// TestJudgeHTTPAnsweredByOldProcess 健康检查有响应，但应答的是旧进程 —— 不能判成功。
+func TestJudgeHTTPAnsweredByOldProcess(t *testing.T) {
+	one := probeOnceResult{
+		pid:      129359,
+		pids:     []int{4935, 129359},
+		http:     "200",
+		httpPort: 8080,
+		ports: []portState{
+			{Port: 8080, Listening: true, HTTP: "200", Owner: 4935},
+		},
+	}
+	baseline := map[int]bool{4935: true}
+	alive, reason, _, _ := judge(one, baseline)
+	if alive {
+		t.Fatalf("应答的是旧进程时不能判成就绪（reason=%q）", reason)
+	}
+	if !strings.Contains(reason, "旧进程") {
+		t.Fatalf("判定依据里应当说清是旧进程在应答: %q", reason)
+	}
+}
+
+// TestJudgeHTTPAnsweredByNewProcess 应答的是本次启动的进程 —— 判成功。
+func TestJudgeHTTPAnsweredByNewProcess(t *testing.T) {
+	one := probeOnceResult{
+		pid:      129359,
+		pids:     []int{4935, 129359},
+		http:     "200",
+		httpPort: 8080,
+		ports: []portState{
+			{Port: 8080, Listening: true, HTTP: "200", Owner: 129359},
+		},
+	}
+	baseline := map[int]bool{4935: true}
+	alive, reason, _, source := judge(one, baseline)
+	if !alive {
+		t.Fatalf("本次启动的进程在应答时应当判成就绪（reason=%q）", reason)
+	}
+	if source != "http" {
+		t.Fatalf("判定来源应当是 http，实际 %q", source)
+	}
+}
+
+// TestJudgeHTTPUnattributableWithOldProcess 认不出应答的是谁（反向代理之类，
+// 端口归别的程序管），但部署前就有同名进程还活着 —— 也不能凭这个判成功。
+func TestJudgeHTTPUnattributableWithOldProcess(t *testing.T) {
+	one := probeOnceResult{
+		pid:      129359,
+		pids:     []int{4935, 129359},
+		http:     "200",
+		httpPort: 80, // 不在候选端口里 → 认不出占用者
+	}
+	baseline := map[int]bool{4935: true}
+	alive, reason, _, _ := judge(one, baseline)
+	if alive {
+		t.Fatalf("认不出应答的是谁、而老进程还活着时不能报成功（reason=%q）", reason)
+	}
+	if !strings.Contains(reason, "没能确认") {
+		t.Fatalf("判定依据里应当说清认不出应答的是谁: %q", reason)
+	}
+}
+
+// TestJudgeHTTPNormalNoOldProcess 一切正常（没有旧进程）—— 健康检查照常判成功。
+func TestJudgeHTTPNormalNoOldProcess(t *testing.T) {
+	one := probeOnceResult{
+		pid:      129359,
+		pids:     []int{129359},
+		http:     "200",
+		httpPort: 8080,
+	}
+	alive, reason, _, source := judge(one, map[int]bool{})
+	if !alive {
+		t.Fatalf("正常情况下健康检查应当判成就绪（reason=%q）", reason)
+	}
+	if source != "http" {
+		t.Fatalf("判定来源应当是 http，实际 %q", source)
+	}
+}
+
+// TestURLPort 健康检查 URL 的端口解析。
+func TestURLPort(t *testing.T) {
+	cases := map[string]int{
+		"http://127.0.0.1:8080/health":            8080,
+		"http://127.0.0.1:8080":                   8080,
+		"https://example.com:443/actuator/health": 443,
+		"http://[::1]:9500/actuator":              9500,
+		"http://user:pw@host:1234/x":              1234,
+		"http://example.com/health":               0,
+		"":                                        0,
+		"http://example.com:99999/x":              0,
+	}
+	for u, want := range cases {
+		if got := urlPort(u); got != want {
+			t.Errorf("urlPort(%q) = %d，期望 %d", u, got, want)
+		}
+	}
+}
