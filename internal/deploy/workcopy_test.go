@@ -126,6 +126,33 @@ func TestCopyWorkTreeSubdirectoryProject(t *testing.T) {
 	}
 }
 
+// TestCopyWorkTreeKeepsGitWhenPluginNeedsIt 工程里用了 git-commit-id 这类插件时，
+// .git 也要复制过去 —— 否则 Maven 拿不到 git 信息，构建直接失败。
+func TestCopyWorkTreeKeepsGitWhenPluginNeedsIt(t *testing.T) {
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "pom.xml"),
+		[]byte("<project><build><plugins><plugin><artifactId>git-commit-id-plugin</artifactId></plugin></plugins></build></project>"),
+		0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitDir := filepath.Join(src, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dst, cleanup, err := CopyWorkTree(src)
+	if err != nil {
+		t.Fatalf("复制不该报错：%v", err)
+	}
+	defer cleanup()
+	if _, err := os.Stat(filepath.Join(dst, ".git", "HEAD")); err != nil {
+		t.Fatalf("用了 git 插件时副本里应当有 .git：%v", err)
+	}
+}
+
 // TestCopyWorkTreeNotAProject 路径不存在时要报错说清楚。
 func TestCopyWorkTreeNotAProject(t *testing.T) {
 	_, cleanup, err := CopyWorkTree(filepath.Join(t.TempDir(), "no-such-dir"))

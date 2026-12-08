@@ -29,17 +29,62 @@ import (
 
 // workCopySkipDirs 复制时不带过去的目录名。
 //
-// .git         —— 副本里不需要版本库
-// target       —— 编译产物；带过去只会浪费空间，还可能把 IDE 的半成品带进副本
+// .git 不在这里 —— 它由 skipGit 参数单独控制（有的工程要用，见 gitMetaPlugins）。
+// target —— 编译产物；带过去只会浪费空间，还可能把 IDE 的半成品带进副本
 // .idea/.gradle —— IDE / 构建工具的私有目录
 var workCopySkipDirs = map[string]bool{
-	".git":         true,
 	"target":       true,
 	".idea":        true,
 	".gradle":      true,
 	".svn":         true,
 	".hg":          true,
 	"node_modules": true,
+}
+
+// gitMetaPlugins 这些插件要读 .git 里的信息才能工作。
+//
+// 副本里默认不带 .git（它可能几百 MB），但工程里用了这些插件时
+// Maven 会因为拿不到 git 信息而构建失败 —— 那种时候就把 .git 也复制过去。
+var gitMetaPlugins = []string{
+	"git-commit-id",
+	"buildnumber-maven-plugin",
+	"buildnumber",
+}
+
+// needsGitDir 看这个目录树里有没有用到需要 git 信息的插件。
+func needsGitDir(root string) bool {
+	found := false
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || found {
+			return nil
+		}
+		if d.IsDir() {
+			// .git 里不会有 pom.xml，不用进去看。
+			if d.Name() == ".git" {
+				return fs.SkipDir
+			}
+			if workCopySkipDirs[d.Name()] {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.EqualFold(d.Name(), "pom.xml") {
+			return nil
+		}
+		b, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return nil
+		}
+		low := strings.ToLower(string(b))
+		for _, p := range gitMetaPlugins {
+			if strings.Contains(low, p) {
+				found = true
+				return nil
+			}
+		}
+		return nil
+	})
+	return found
 }
 
 // CopyWorkTree 把项目目录复制到临时目录，返回副本里的**项目目录**与清理函数。
@@ -80,7 +125,9 @@ func CopyWorkTree(projectPath string) (string, func() error, error) {
 	}
 	cleanup := func() error { return os.RemoveAll(base) }
 	tree := filepath.Join(base, "tree")
-	if err := copyTree(copySrc, tree); err != nil {
+	// 用了需要 git 信息的插件时，.git 也要复制过去。
+	keepGit := needsGitDir(copySrc)
+	if err := copyTree(copySrc, tree, !keepGit); err != nil {
 		_ = cleanup()
 		return "", noop, fmt.Errorf("复制工作目录失败：%w", err)
 	}
@@ -98,7 +145,9 @@ func CopyWorkTree(projectPath string) (string, func() error, error) {
 }
 
 // copyTree 递归复制目录。
-func copyTree(src, dst string) error {
+//
+// skipGit 为 true 时跳过 .git 目录。
+func copyTree(src, dst string, skipGit bool) error {
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -112,16 +161,21 @@ func copyTree(src, dst string) error {
 		}
 		name := d.Name()
 		if d.IsDir() {
+			if skipGit && name == ".git" {
+				return fs.SkipDir
+			}
 			if workCopySkipDirs[name] {
 				return fs.SkipDir
 			}
 			return os.MkdirAll(filepath.Join(dst, rel), 0o755)
 		}
+		if skipGit && name == ".git" {
+			return nil
+		}
 		if workCopySkipDirs[name] {
 			return nil
 		}
-		return copyEntry(path, filepath.Join(dst, rel), d)
-	})
+		return copyEntry(path, filepath.Join(dst, rel), d)	})
 }
 
 // copyEntry 复制一个文件。
