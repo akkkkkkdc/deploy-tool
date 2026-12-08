@@ -299,6 +299,26 @@ function BranchChip({ app }: { app: AppItem }) {
 
   const differs = !!st?.differs
 
+  // 点开之后**一定要有话说**。
+  //
+  // 以前只有"不一致"才显示文字 —— 于是：
+  //   - 没配分支（跟随当前分支）：永远不一致不了 → 点了没反应；
+  //   - 配了分支且一致：同样没反应。
+  // 用户 12-08 10:10 反馈的就是这个。
+  // 现在四种情况都有明确的一句话。
+  let hint = ''
+  if (st) {
+    if (st.current && app.branch && st.differs) {
+      hint = `本地当前是 ${st.current}，和部署分支不一致 —— 部署时会先问一遍`
+    } else if (st.current && app.branch) {
+      hint = `本地当前就是 ${st.current}，一致`
+    } else if (st.current) {
+      hint = `本地当前是 ${st.current} —— 没指定部署分支，就用这个分支打包`
+    } else {
+      hint = '读不到本地当前分支（项目目录不是 git 仓库，或者没装 git）'
+    }
+  }
+
   return (
     <div className="branch-chip-row">
       <span className="branch-chip-label">部署分支</span>
@@ -306,17 +326,13 @@ function BranchChip({ app }: { app: AppItem }) {
         className={'branch-chip' + (differs ? ' warn' : '')}
         onClick={() => void check()}
         disabled={busy}
-        title="点一下查本地当前在哪个分支上"
+        title="点一下看本地当前在哪个分支上"
         aria-label="查询本地当前分支"
       >
         <IconBranch size={12} />
         {app.branch || '跟随当前分支'}
       </button>
-      {differs && (
-        <span className="branch-warn">
-          本地当前是 {st?.current}，和部署分支不一致 —— 部署时会先问一遍
-        </span>
-      )}
+      {hint && <span className={differs ? 'branch-warn' : 'muted'}>{hint}</span>}
       {err && <span className="muted">查不到：{err}</span>}
     </div>
   )

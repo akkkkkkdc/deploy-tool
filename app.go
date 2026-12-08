@@ -253,18 +253,35 @@ func (a *App) DeployBranchCheck(appID int) (BranchCheck, error) {
 func branchCheckFor(projectPath, selected string) BranchCheck {
 	selected = strings.TrimSpace(selected)
 	ch := BranchCheck{Selected: selected}
+
+	// 本地当前分支**总是**读一次。
+	//
+	// 界面上的「部署分支」徽标要能告诉用户"现在实际在哪个分支上"——
+	// 没指定部署分支的时候（跟随当前分支）更需要知道这件事。
+	// 以前 selected 为空就直接 return，Current 永远是空的，
+	// 徽标点了没反应（用户 12-08 10:10 反馈）。
+	cur, err := gitx.CurrentBranch(strings.TrimSpace(projectPath))
+	if err == nil {
+		ch.Current = cur
+	}
+
 	if selected == "" {
 		// 没指定分支 —— 没什么可核对的，直接发。
-		ch.Message = "未指定部署分支，将直接用当前工作目录打包。"
+		switch {
+		case cur != "":
+			ch.Message = "未指定部署分支，将直接用当前工作目录（" + cur + " 分支）打包。"
+		case err != nil:
+			ch.Message = "未指定部署分支，将直接用当前工作目录打包（读不到本地分支：" + err.Error() + "）。"
+		default:
+			ch.Message = "未指定部署分支，将直接用当前工作目录打包。"
+		}
 		return ch
 	}
-	cur, err := gitx.CurrentBranch(strings.TrimSpace(projectPath))
 	if err != nil {
 		// 读不到本地分支（非 git 仓库 / 没装 git）—— 不拦人。
 		ch.Message = "读不到本地当前分支（" + err.Error() + "），将按「" + selected + "」分支打包。"
 		return ch
 	}
-	ch.Current = cur
 	if cur == selected {
 		ch.Message = "本地就在「" + selected + "」分支上，将直接用当前工作目录打包。"
 		return ch

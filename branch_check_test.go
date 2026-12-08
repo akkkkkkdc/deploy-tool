@@ -84,6 +84,10 @@ func TestBranchCheckSame(t *testing.T) {
 }
 
 // TestBranchCheckNoBranch 没配分支时不核对、不弹窗。
+//
+// 但**本地当前分支照样要读出来** ——
+// 界面上的「部署分支」徽标就是靠它显示"现在实际在哪个分支上"，
+// 没配分支的时候更需要知道（用户 12-08 10:10 反馈：点了没反应）。
 func TestBranchCheckNoBranch(t *testing.T) {
 	dir := newBranchRepo(t)
 	ch := branchCheckFor(dir, "")
@@ -92,6 +96,28 @@ func TestBranchCheckNoBranch(t *testing.T) {
 	}
 	if ch.Selected != "" {
 		t.Fatalf("Selected 应当是空串：%+v", ch)
+	}
+	if ch.Current != "main" {
+		t.Fatalf("没配分支时也应当读出本地当前分支（main）：%+v", ch)
+	}
+	if !strings.Contains(ch.Message, "main") {
+		t.Fatalf("提示里应当写明当前分支名：%q", ch.Message)
+	}
+}
+
+// TestBranchCheckNoBranchNotARepo 没配分支、目录又不是仓库 ——
+// 不该报错，但得说清楚读不到分支。
+func TestBranchCheckNoBranchNotARepo(t *testing.T) {
+	dir := t.TempDir()
+	ch := branchCheckFor(dir, "")
+	if ch.Differs {
+		t.Fatalf("没配分支时不该弹确认：%+v", ch)
+	}
+	if ch.Current != "" {
+		t.Fatalf("不是仓库时 Current 应当是空串：%+v", ch)
+	}
+	if ch.Message == "" {
+		t.Fatal("应当说清楚为什么读不到分支")
 	}
 }
 
