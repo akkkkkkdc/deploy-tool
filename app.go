@@ -859,16 +859,7 @@ func (a *App) StartDeploy(appID int, mode string, rollbackVersion string) error 
 			},
 		})
 
-		status := "success"
-		if !result.OK {
-			status = "failed"
-			if strings.Contains(result.Err, "取消") {
-				status = "cancelled"
-			} else if result.RolledBack {
-				// 失败但已经自动回滚了 —— 线上跑的是旧版本，单独标一种状态。
-				status = "rolledback"
-			}
-		}
+		status := deployStatus(result)
 		durationMs := time.Since(startedAt).Milliseconds()
 		st.AddHistory(ap.ID, ap.Name, ap.JarName, ap.IP, status, durationMs, result.StartupMs)
 
@@ -897,6 +888,25 @@ func (a *App) StartDeploy(appID int, mode string, rollbackVersion string) error 
 	}()
 
 	return nil
+}
+
+// deployStatus 把部署结果映射成历史记录里的状态。
+//
+// **取消是单独一种状态**，不能记成 failed ——
+// 用户按了取消不是部署出错，历史列表里一片红色看着吓人。
+// 前端也靠这个状态区分「部署已取消」和「部署失败」。
+func deployStatus(result deploy.Result) string {
+	if result.OK {
+		return "success"
+	}
+	if strings.Contains(result.Err, "取消") {
+		return "cancelled"
+	}
+	if result.RolledBack {
+		// 失败但已经自动回滚了 —— 线上跑的是旧版本，单独标一种状态。
+		return "rolledback"
+	}
+	return "failed"
 }
 
 // CancelDeploy 取消当前部署。

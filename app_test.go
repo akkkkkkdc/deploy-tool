@@ -4,8 +4,33 @@ import (
 	"strings"
 	"testing"
 
+	"deploytool/internal/deploy"
 	"deploytool/internal/wintask"
 )
+
+// TestDeployStatus 部署结果 → 历史状态。
+//
+// 关键：取消**不能**落到 failed —— 用户按了取消不是部署出错。
+// 前端也靠这个状态区分「部署已取消」和「部署失败」。
+func TestDeployStatus(t *testing.T) {
+	cases := []struct {
+		name string
+		res  deploy.Result
+		want string
+	}{
+		{"成功", deploy.Result{OK: true}, "success"},
+		{"失败", deploy.Result{Err: "探活超时"}, "failed"},
+		{"用户取消", deploy.Result{Err: "部署已取消"}, "cancelled"},
+		{"取消的其它措辞", deploy.Result{Err: "操作被取消"}, "cancelled"},
+		{"失败但已自动回滚", deploy.Result{Err: "探活超时", RolledBack: true}, "rolledback"},
+		{"取消优先于回滚", deploy.Result{Err: "部署已取消", RolledBack: true}, "cancelled"},
+	}
+	for _, c := range cases {
+		if got := deployStatus(c.res); got != c.want {
+			t.Errorf("%s：deployStatus = %q，期望 %q", c.name, got, c.want)
+		}
+	}
+}
 
 // TestTaskStateFor 部署状态 → 任务栏图标状态的映射。
 //
