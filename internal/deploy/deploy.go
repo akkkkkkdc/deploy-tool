@@ -326,6 +326,9 @@ func Run(ctx context.Context, opt Options) Result {
 			progress(6, PhaseBranch)
 			logf("info", "[%d/%d] 准备分支副本：本地 %s → 目标 %s（用该分支已提交的内容）",
 				next(), totalSteps, plan.Current, plan.Target)
+			if sha := gitx.CommitOf(projectPath, plan.Target); sha != "" {
+				logf("info", "  目标分支当前指向的提交：%s", sha)
+			}
 			t0 := time.Now()
 			bp, cleanup, err := applyBranchPlan(projectPath, plan, logf)
 			if err != nil {
@@ -334,8 +337,18 @@ func Run(ctx context.Context, opt Options) Result {
 			defer cleanup()
 			buildPath = bp
 			logf("ok", "  分支副本就绪：%s（耗时 %.1f 秒）", bp, time.Since(t0).Seconds())
+			logf("info", "  本次打出来的包 = 「%s」分支**已提交**的内容 —— "+
+				"你在本地还没提交的改动不会进到包里", plan.Target)
 		} else {
 			logBranchPlan(plan, logf)
+			// 就地打包 = 在用户自己的工作目录里跑 mvn package。
+			// 全量构建还会先 clean 掉 target/ —— 用户开着 IDEA 的时候，
+			// 这就是在跟 IDE 抢同一个目录，出来的包可能是半成品。
+			if !opt.Settings.MavenIncremental {
+				logf("warn", "  注意：这次是在你的工作目录里直接打包（%s），而且是全量构建（会先 clean 掉 target/）—— "+
+					"开着 IDEA 的话建议先关掉它，或者给这个应用指定一个「部署分支」，让工具在临时副本里编译",
+					projectPath)
+			}
 		}
 
 		progress(12, PhaseMaven)
@@ -474,8 +487,14 @@ func Run(ctx context.Context, opt Options) Result {
 
 		// 日志快照要在重启**之前**取 —— 否则探活会把重启后的内容当成"本次新增"。
 		var snap LogSnapshot
+		var rbBaseline []int
 		if app.ProbeEnabled {
 			snap = SnapshotRemoteLogs(conn, scriptDir, app.ProbeLog)
+			// 同理，同名进程的基线也要在重启之前取 ——
+			// 否则回滚后探活会把"重启前就还活着的旧进程"当成本次启动的进程。
+			if base, berr := CaptureAppBaseline(conn, scriptDir, jarBase); berr == nil {
+				rbBaseline = baselinePIDs(base)
+			}
 		}
 		logf("info", "  正在用回滚后的版本重新启动 ...")
 		if err := conn.RunStream(startCmd, func(line string) {
@@ -494,14 +513,15 @@ func Run(ctx context.Context, opt Options) Result {
 		if app.ProbeEnabled {
 			logf("info", "  正在确认回滚后的版本是否启动（最多等 %d 秒）...", int(autoRollbackProbeBudget.Seconds()))
 			pr2 := Probe(ctx, conn, ProbeOptions{
-				Dir:     scriptDir,
-				JarName: jarBase,
-				URL:     app.ProbeURL,
-				LogFile: app.ProbeLog,
-				LogSnap: snap,
-				Port:    app.ProbePort,
-				Budget:  autoRollbackProbeBudget,
-				Log:     log,
+				Dir:         scriptDir,
+				JarName:     jarBase,
+				URL:         app.ProbeURL,
+				LogFile:     app.ProbeLog,
+				LogSnap:     snap,
+				Port:        app.ProbePort,
+				BaselinePIDs: rbBaseline,
+				Budget:      autoRollbackProbeBudget,
+				Log:         log,
 			})
 			if pr2.Alive {
 				logf("ok", "  回滚后的版本已启动成功")
@@ -663,6 +683,28 @@ func Run(ctx context.Context, opt Options) Result {
 	fullCmd := fmt.Sprintf("bash -lc %s", shQuote(scriptCmd))
 	logf("cmd", "  $ %s", scriptCmd)
 
+	// 启动之前先记下"现在就已经在跑的同名进程"。
+	//
+	// 用途：探活时把"这次新起的进程"和"上次留下的旧进程"分开。
+	// 旧进程还占着服务端口时，新版本绑不上端口、起来就退 ——
+	// 那时候端口确实在监听，但占着它的是老进程，不能算本次启动成功。
+	var baseline []int
+	if app.ProbeEnabled {
+		base, berr := CaptureAppBaseline(conn, scriptDir, jarBase)
+		if berr != nil {
+			logf("warn", "  没能记下部署前的同名进程（探活判定会放宽一些）：%v", berr)
+		} else if len(base) > 0 {
+			baseline = baselinePIDs(base)
+			logf("info", "  部署前已经有 %d 个同名进程在跑（PID %s）", len(base), portsText(baseline))
+			for _, b := range base {
+				if len(b.Ports) > 0 {
+					logf("warn", "    注意：PID %d 正在占用端口 %s —— 启动脚本必须先把它停掉，"+
+						"否则新实例绑不上这个端口、起来就会退", b.PID, portsText(b.Ports))
+				}
+			}
+		}
+	}
+
 	// 启动之前先记一份远端日志的快照（每个候选文件当时的大小 + 当时的时间）。
 	// 探活时据此只读本次启动新写出来的内容 ——
 	// 用户脚本用 >> 追加日志时，上一轮的 "Started X in 12 seconds"
@@ -709,14 +751,15 @@ func Run(ctx context.Context, opt Options) Result {
 
 	budget := probeBudget(app.ProbeTimeoutSec)
 	pr := Probe(ctx, conn, ProbeOptions{
-		Dir:     scriptDir,
-		JarName: jarBase,
-		URL:     app.ProbeURL,
-		LogFile: app.ProbeLog,
-		LogSnap: logSnap,
-		Port:    app.ProbePort,
-		Budget:  budget,
-		Log:     log,
+		Dir:         scriptDir,
+		JarName:     jarBase,
+		URL:         app.ProbeURL,
+		LogFile:     app.ProbeLog,
+		LogSnap:     logSnap,
+		Port:        app.ProbePort,
+		BaselinePIDs: baseline,
+		Budget:      budget,
+		Log:         log,
 	})
 	if !pr.Alive {
 		showProbeLogs(log, pr, scriptDir)

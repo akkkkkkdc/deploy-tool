@@ -75,6 +75,32 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
+// TestCommitOf 读分支当前指向的提交号。
+//
+// 用途：部署日志里要写清"这次打的包对应哪个提交" ——
+// 光记分支名不够，分支会往前走。
+func TestCommitOf(t *testing.T) {
+	dir, _ := newRepo(t)
+	sha := CommitOf(dir, "main")
+	if sha == "" {
+		t.Fatal("应当读出 main 分支的提交号")
+	}
+	if len(sha) != 8 {
+		t.Fatalf("提交号应当是 8 位短哈希，实际 %q", sha)
+	}
+	// 两个分支的提交号不一样 —— 记提交号才分得清打的到底是哪份代码。
+	if CommitOf(dir, "feature") == sha {
+		t.Fatal("不同分支的提交号不应相同")
+	}
+	// 读不到的时候返回空串，不能报错。
+	if got := CommitOf(dir, "no-such-branch"); got != "" {
+		t.Fatalf("分支不存在时应当返回空串，实际 %q", got)
+	}
+	if got := CommitOf(dir, ""); got != "" {
+		t.Fatalf("分支名为空时应当返回空串，实际 %q", got)
+	}
+}
+
 func TestInspectListsBranches(t *testing.T) {
 	dir, _ := newRepo(t)
 	info := Inspect(dir)

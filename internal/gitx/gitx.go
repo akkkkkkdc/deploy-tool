@@ -178,6 +178,29 @@ func CurrentBranch(dir string) (string, error) {
 	return "HEAD", nil
 }
 
+// CommitOf 读某个分支当前指向的提交号（短的，8 位）。
+//
+// 用途：把"这次打的包对应哪个提交"写进部署日志。
+// 分支会往前走，同样的分支名隔一天打出来的包就不是同一个东西了 ——
+// 光记分支名不够，得记提交号。
+//
+// 读不到就返回空串（不是错误）：只是日志里少一行，不该拦着用户部署。
+func CommitOf(dir, branch string) string {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return ""
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return ""
+	}
+	out, err := run(git, dir, "rev-parse", "--short=8", "--verify", "--quiet", branch+"^{commit}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
 // ExportBranch 把某个分支的**已提交内容**导出到临时目录，返回可直接构建的目录。
 //
 // 做法是 git archive（只读提交对象，输出一个 zip）再解到临时目录。
@@ -249,7 +272,7 @@ func ExportBranch(dir, branch string) (string, func() error, error) {
 	// （git rev-parse --show-prefix）。
 	//
 	// 别用 filepath.Rel 自己算：git 报的是长路径，用户给的可能是 8.3 短路径
-	// （C:\Users\WUYUAN~1\... vs C:\Users\demo-user\...），两者字符串不同，
+	// （C:\Users\demo-u~1\... vs C:\Users\demo-user\...），两者字符串不同，
 	// Rel 会算出一串 ".."，拼回去正好落回仓库自己 —— 导出的就成了当前分支。
 	prefix, err := run(git, dir, "rev-parse", "--show-prefix")
 	if err != nil {

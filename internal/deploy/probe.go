@@ -70,6 +70,14 @@ type ProbeOptions struct {
 	LogSnap LogSnapshot
 	// Port 服务端口（可选）。用户填了就优先用它判定就绪。
 	Port int
+	// BaselinePIDs 部署启动**之前**就已经在跑、命令行里带着同一个 jar 的进程号。
+	//
+	// 用途：把「这次部署新起的进程」和「上次部署留下的旧进程」分开。
+	// 旧进程还占着端口时，不能拿它的端口当成本次启动成功的证据 ——
+	// 那正是「提示成功、其实项目根本没起来」的成因。
+	//
+	// 空（没抓到基线）时判定会放宽：端口在监听就算就绪。
+	BaselinePIDs []int
 	// Budget 探活的总时间预算，默认 DefaultProbeBudget（180 秒）。
 	//
 	// 传 0 或负数表示用默认值。个别启动特别慢的应用可以在配置里单独调大。
@@ -176,6 +184,14 @@ var failureHints = []string{
 var fatalHints = []string{
 	"APPLICATION FAILED TO START",
 	"Error starting ApplicationContext",
+	// "Application run failed" 是 Spring Boot 自己打的那行启动失败日志。
+	//
+	// 为什么单列它：Spring Boot 的 "APPLICATION FAILED TO START" 横幅
+	// **不一定进日志文件** —— 应用按 ERROR 级别分流到 industry-error.log 时，
+	// 常见的情况是横幅只打在控制台，日志文件里只剩这一行。
+	// 只认横幅的话，这种失败会被漏掉，然后端口检查又会被旧进程占着的端口
+	// 骗过去，报出一个假的「部署成功」。
+	"Application run failed",
 	"Exception in thread \"main\"",
 	"Address already in use",
 	"OutOfMemoryError",
@@ -215,6 +231,11 @@ func Probe(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) ProbeResult {
 	started := time.Now()
 	deadline := started.Add(budget)
 	var res ProbeResult
+
+	// baseline 部署启动之前就已经在跑的同名进程（集合形式，方便查）。
+	//
+	// 它是"本次启动的进程"和"上次留下的旧进程"的分界线。
+	baseline := baselineSet(opt.BaselinePIDs)
 
 	// seenPID / missedAfterSeen 用来认「进程起来过又退出了」。
 	//
@@ -270,7 +291,26 @@ func Probe(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) ProbeResult {
 		}
 		res.Attempts = attempt
 
-		alive, reason, startupText, source := judge(one)
+		alive, reason, startupText, source := judge(one, baseline)
+
+		// 日志里明明白白写着启动失败 —— 这时候**不能**判成功。
+		//
+		// 顺序很重要：以前是"先判成功、成功就返回"，失败特征永远轮不到检查。
+		// 于是「端口还在监听（其实是被上次的旧进程占着）+ 日志里写着
+		// APPLICATION FAILED TO START」会被判成成功 —— 用户看到的正是这个。
+		//
+		// 只在**日志快照成功**时才敢这么判：快照失败时探活退化到
+		// 「读最近 600 秒内改过的文件」，里面可能混着上一轮的失败信息，
+		// 拿它当本次的结论会误报失败。
+		if opt.LogSnap.OK {
+			if hit := fatalAfterStart(one.logTail); hit != "" {
+				res.Reason = "检测到启动失败：" + hit
+				res.StartupMs = time.Since(started).Milliseconds()
+				logf("err", "  日志里已有明确的失败信息，不再继续等待：%s", hit)
+				return res
+			}
+		}
+
 		if alive {
 			res.Alive = true
 			res.StartupMs = time.Since(started).Milliseconds()
@@ -291,33 +331,27 @@ func Probe(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) ProbeResult {
 		// 没起来。把这一轮看到的东西说清楚，别只丢一句「未就绪」。
 		res.Reason = reason
 		res.Port = one.readyPort()
-		if one.pid > 0 {
-			logf("info", "  应用进程已启动 (PID %d)，%s", one.pid, one.waitingFor())
+		if fresh := one.freshPID(baseline); fresh > 0 {
+			logf("info", "  应用进程已启动 (PID %d)，%s", fresh, one.waitingFor())
+		} else if one.oldAlive(baseline) {
+			logf("info", "  只找到部署前就存在的旧进程 (PID %d)，本次启动的进程还没出现", one.pid)
 		} else {
 			logf("info", "  第 %d 次探活未通过：%s", attempt, reason)
 		}
 
 		// ── 不等到预算耗尽的情况 ──────────────────────────────────────────
 
-		// ① 日志里已经写明启动失败了，再等也是白等。
-		//
-		// 只在**日志快照成功**时才敢这么判：快照失败时探活退化到
-		// 「读最近 600 秒内改过的文件」，里面可能混着上一轮的
-		// APPLICATION FAILED TO START —— 拿它当本次的结论会误报失败。
-		if opt.LogSnap.OK {
-			if hit := findFatalHint(one.logTail); hit != "" {
-				res.Reason = "检测到启动失败：" + hit
-				res.StartupMs = time.Since(started).Milliseconds()
-				logf("err", "  日志里已有明确的失败信息，不再继续等待：%s", hit)
-				return res
-			}
-		}
+		// ① 日志里写明启动失败的情况，已经在判成功之前查过了
+		//    （fatalAfterStart）—— 到这里说明日志里没有失败信息。
 
 		// ② 进程出现过、之后连续两轮都找不到 —— 多半是启动时崩了。
 		//
 		// 只有命令**真的跑成了**（one.ran）才算一次「找不到」；
 		// SSH 抖掉的那几轮在上面的分支里已经 continue 掉了，不会走到这里。
-		if one.pid > 0 {
+		//
+		// 「出现过」指的是**本次部署新起的**那个进程 —— 部署前就在跑的旧进程
+		// 不算数，否则旧进程一直在那儿就会把"新进程压根没起来"这件事盖住。
+		if one.freshPID(baseline) > 0 {
 			seenPID = true
 			missedAfterSeen = 0
 		} else if seenPID {
@@ -357,7 +391,10 @@ func Probe(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) ProbeResult {
 // 返回：是否已启动 / 判定依据 / 日志里的启动耗时描述 / 判定来源。
 //
 // 判定从强到弱：日志关键字 > 健康检查 > 端口监听。
-func judge(one probeOnceResult) (alive bool, reason string, startupText string, source string) {
+//
+// baseline 是「部署启动之前就已经在跑的同名进程」集合 —— 有了它，
+// 端口这一层才能分清"占着端口的是本次启动的进程"还是"上次留下的老进程"。
+func judge(one probeOnceResult, baseline map[int]bool) (alive bool, reason string, startupText string, source string) {
 	// ① 日志里有启动完成关键字 —— 最强，还能顺带给出精确的启动耗时。
 	if m := startedRe.FindStringSubmatch(strings.Join(one.logTail, "\n")); m != nil {
 		return true, fmt.Sprintf("日志确认启动完成：%s", m[0]), m[0], "log"
@@ -368,11 +405,87 @@ func judge(one probeOnceResult) (alive bool, reason string, startupText string, 
 			return true, fmt.Sprintf("健康检查返回 %d", code), "", "http"
 		}
 	}
-	// ③ 端口在监听 —— 这个 jar 真的起来了。
-	if p := one.listeningPort(); p > 0 {
-		return true, fmt.Sprintf("端口 %d 已经开始监听", p), "", "port"
+	// ③ 端口在监听 —— 但占用这个端口的必须是**本次启动的应用进程**。
+	//
+	// 这一层以前只看"这个端口有没有在监听"，根本不问占着它的是谁：
+	// 上一版的老进程还占着服务端口时，新版本绑不上这个端口、起来就退，
+	// 探活照样看到"端口在监听"然后报成功 —— 用户看到的正是这个。
+	//
+	// 三种占用者，三种结论：
+	//   - 本次启动的应用进程（名字对得上、且不在部署前的基线里）→ 就绪；
+	//   - 部署前就存在的同名进程 → 本次启动没成功；
+	//   - 别的程序 → 端口被外人占着。
+	for _, p := range one.ports {
+		if p.Listening && p.Owner > 0 && one.hasPID(p.Owner) && !baseline[p.Owner] {
+			return true, fmt.Sprintf("端口 %d 已经开始监听", p.Port), "", "port"
+		}
 	}
-	return false, one.notReadyReason(), "", ""
+	for _, p := range one.ports {
+		if !p.Listening {
+			continue
+		}
+		if p.Owner > 0 && baseline[p.Owner] {
+			return false, fmt.Sprintf(
+				"端口 %d 已经在监听，但占着它的是部署前就存在的旧进程（PID %d）—— 本次启动的进程没有起来",
+				p.Port, p.Owner), "", ""
+		}
+	}
+	for _, p := range one.ports {
+		if !p.Listening {
+			continue
+		}
+		if p.Owner > 0 {
+			return false, fmt.Sprintf(
+				"端口 %d 已经被别的进程占用（PID %d，不是本次启动的应用）", p.Port, p.Owner), "", ""
+		}
+		// 占用者认不出来（远端没权限看别人的进程占口）。
+		if len(baseline) == 0 {
+			return true, fmt.Sprintf("端口 %d 已经开始监听（没能确认占用者是谁）", p.Port), "", "port"
+		}
+		return false, fmt.Sprintf(
+			"端口 %d 在监听，但没能确认占着它的是谁（远端没有查看进程占用端口的权限），"+
+				"而部署前就有同名进程在跑 —— 不能算本次启动成功", p.Port), "", ""
+	}
+	return false, one.notReadyReason(baseline), "", ""
+}
+
+// hasPID 这个进程号是不是当前认出来的那些同名进程之一。
+func (r probeOnceResult) hasPID(pid int) bool {
+	for _, p := range r.pids {
+		if p == pid {
+			return true
+		}
+	}
+	// 没有进程列表时（老格式输出）只能用单个进程号。
+	return len(r.pids) == 0 && r.pid == pid
+}
+
+// freshPID 挑出"这次部署之后才起来"的进程号（0 = 没找到）。
+func (r probeOnceResult) freshPID(baseline map[int]bool) int {
+	for _, p := range r.pids {
+		if !baseline[p] {
+			return p
+		}
+	}
+	// 没有进程列表时（老格式输出）退回单个进程号。
+	if len(r.pids) == 0 && r.pid > 0 && !baseline[r.pid] {
+		return r.pid
+	}
+	return 0
+}
+
+// oldAlive 部署前就存在的那个同名进程，现在还在跑。
+func (r probeOnceResult) oldAlive(baseline map[int]bool) bool {
+	for _, p := range r.pids {
+		if baseline[p] {
+			return true
+		}
+	}
+	// 没有进程列表时（老格式输出）退回单个进程号。
+	if len(r.pids) == 0 && r.pid > 0 && baseline[r.pid] {
+		return true
+	}
+	return false
 }
 
 // sourceText 把判定来源翻译成人话。
@@ -407,6 +520,48 @@ func findFailureHint(lines []string) string {
 // findFatalHint 在日志里找**确定性**的启动失败特征 —— 找到就可以立刻收工。
 func findFatalHint(lines []string) string {
 	return findHint(lines, fatalHints)
+}
+
+// fatalAfterStart 找出**启动完成之后**出现的致命失败特征。
+//
+// 两种情况：
+//   - 日志里没有"Started X in Y seconds"那行 → 任何致命特征都算数；
+//   - 有那行 → 只看它**之后**的致命特征。
+//
+// 为什么要分这么细：应用起来了、之后又崩了（连接池炸了、后台线程死了），
+// 这时日志里既有"Started ... in ... seconds"也有报错 —— 这种该报失败，
+// 因为进程已经死了。
+// 但反过来，先是失败了一次、后来被拉起来并且成功启动完的，不该再报错。
+func fatalAfterStart(lines []string) string {
+	from := 0
+	for i, l := range lines {
+		if startedRe.MatchString(l) {
+			from = i + 1
+			break
+		}
+	}
+	for i := from; i < len(lines); i++ {
+		for _, h := range fatalHints {
+			if strings.Contains(lines[i], h) {
+				return strings.TrimSpace(lines[i])
+			}
+		}
+	}
+	return ""
+}
+
+// baselineSet 把基线进程号列表变成便于查询的集合。
+func baselineSet(pids []int) map[int]bool {
+	if len(pids) == 0 {
+		return nil
+	}
+	m := make(map[int]bool, len(pids))
+	for _, p := range pids {
+		if p > 0 {
+			m[p] = true
+		}
+	}
+	return m
 }
 
 // findHint 按顺序扫日志行，返回第一条命中任一特征的行（原样）。
@@ -445,12 +600,23 @@ type portState struct {
 	Listening bool
 	// HTTP curl/wget 探到的响应码（"-" = 没探 / 没装 curl）。
 	HTTP string
+	// Owner 占用这个端口的进程号（0 = 拿不到）。
+	//
+	// 拿不到通常是因为权限：ss -p / netstat -p 只有 root 才看得到别的进程的占口情况。
+	// Owner 已知时才能判断"占着这个端口的是不是本次启动的进程"。
+	Owner int
 }
 
 // probeOnceResult 一次探活拿到的全部信息。
 type probeOnceResult struct {
 	// pid 应用进程号（0 = 还没出现）。
 	pid int
+	// pids 所有命令行里带着这个 jar 的进程号。
+	//
+	// 为什么要一整份而不只是 pid：线上可能同时留着上一版的老进程。
+	// 只认一个的话，"认到的那个是老进程"和"认到的那个是新进程"根本分不清 ——
+	// 老进程占着端口时，探活会把它的端口当成本次启动成功的证据。
+	pids []int
 	// ports 候选端口及其状态。
 	ports []portState
 	// http 健康检查响应码。
@@ -485,12 +651,21 @@ func (p portState) responds() bool {
 // 优先挑**真的回过 HTTP** 的那个 —— 那才是应用对外服务的那个。
 // 全都不回 HTTP 也照样算就绪：socket 已经 LISTEN，说明应用起来了。
 func (r probeOnceResult) listeningPort() int {
-	for _, p := range r.ports {
+	return listeningPortOf(r.ports)
+}
+
+// listeningPortOf 在监听的端口。
+//
+// 一个进程可能同时监听好几个端口（业务端口 + 管理端口 + 随机端口）。
+// 优先挑**真的回过 HTTP** 的那个 —— 那才是应用对外服务的那个。
+// 全都不回 HTTP 也照样算就绪：socket 已经 LISTEN，说明应用起来了。
+func listeningPortOf(ports []portState) int {
+	for _, p := range ports {
 		if p.Listening && p.responds() {
 			return p.Port
 		}
 	}
-	for _, p := range r.ports {
+	for _, p := range ports {
 		if p.Listening {
 			return p.Port
 		}
@@ -538,9 +713,13 @@ func portList(ports []portState) string {
 }
 
 // notReadyReason 没就绪时给出一句能看懂的话。
-func (r probeOnceResult) notReadyReason() string {
+func (r probeOnceResult) notReadyReason(baseline map[int]bool) string {
 	if r.pid <= 0 {
 		return "应用进程尚未出现"
+	}
+	// 只认得到部署前就存在的旧进程 —— 本次启动的那个压根没起来。
+	if fresh := r.freshPID(baseline); fresh == 0 {
+		return fmt.Sprintf("只找到部署前就存在的旧进程（PID %d），本次启动的进程没有起来", r.pid)
 	}
 	if p := r.listeningPort(); p > 0 {
 		return fmt.Sprintf("端口 %d 已经在监听但健康检查没通过", p)
@@ -627,6 +806,9 @@ func parseProbeOutput(out string) probeOnceResult {
 		case "__PID__":
 			section = "pid"
 			continue
+		case "__PIDS__":
+			section = "pids"
+			continue
 		case "__PORTS__":
 			section = "ports"
 			continue
@@ -643,12 +825,19 @@ func parseProbeOutput(out string) probeOnceResult {
 			if v, err := strconv.Atoi(strings.TrimSpace(line)); err == nil && v > 0 && r.pid == 0 {
 				r.pid = v
 			}
+		case "pids":
+			// 一行里可能有多个进程号（空格分隔）。
+			for _, f := range strings.Fields(line) {
+				if v, err := strconv.Atoi(f); err == nil && v > 0 {
+					r.pids = append(r.pids, v)
+				}
+			}
 		case "ports":
 			l := trimmed
 			if l == "" {
 				continue
 			}
-			// 格式： 端口:是否在监听:HTTP 响应码
+			// 格式： 端口:是否在监听:HTTP 响应码[:占用进程号]
 			parts := strings.Split(l, ":")
 			if len(parts) < 2 {
 				continue
@@ -660,6 +849,11 @@ func parseProbeOutput(out string) probeOnceResult {
 			st := portState{Port: p, Listening: parts[1] == "1", HTTP: "-"}
 			if len(parts) >= 3 {
 				st.HTTP = parts[2]
+			}
+			if len(parts) >= 4 {
+				if o, err := strconv.Atoi(strings.TrimSpace(parts[3])); err == nil && o > 0 {
+					st.Owner = o
+				}
 			}
 			r.ports = append(r.ports, st)
 		case "http":
@@ -690,6 +884,12 @@ _jar=@JAR@
 echo '__PID__'
 _pid=""
 _pid_any=""
+# _pids：所有命令行里带着这个 jar 的进程号（空格分隔）。
+#
+# 不能只认一个 —— 线上可能同时留着上一版的老进程。只认一个的话，
+# "认到的那个是老进程"和"认到的那个是新进程"根本分不清：
+# 老进程占着端口时，探活会把它的端口当成本次启动成功的证据。
+_pids=""
 for _d in /proc/[0-9]*; do
   _c=""
   # 先用 test 判一下（内建，零 fork）：/proc 不可用时 glob 会原样展开，
@@ -700,18 +900,26 @@ for _d in /proc/[0-9]*; do
   read -r _c < "$_d/comm" 2>/dev/null
   case "$_c" in java*) ;; *) continue ;; esac
   if tr '\0' ' ' < "$_d/cmdline" 2>/dev/null | grep -qF -- "$_jar"; then
-    [ -z "$_pid_any" ] && _pid_any=${_d#/proc/}
+    _p=${_d#/proc/}
+    _pids="$_pids $_p"
+    [ -z "$_pid_any" ] && _pid_any=$_p
     _cwd=$(readlink "$_d/cwd" 2>/dev/null)
-    if [ -n "$_cwd" ] && [ "$_cwd" = "$_dir" ]; then _pid=${_d#/proc/}; break; fi
+    if [ -z "$_pid" ] && [ -n "$_cwd" ] && [ "$_cwd" = "$_dir" ]; then _pid=$_p; fi
   fi
 done
+if [ -z "$_pids" ]; then
+  # 没有 /proc 的机器（少见）退回 ps。
+  _pids=$(ps -eo pid=,comm=,args= 2>/dev/null | awk -v j="$_jar" '$2 ~ /java/ && index($0,j) {print $1}')
+fi
 if [ -z "$_pid" ]; then
   _pid="$_pid_any"
-  if [ -z "$_pid" ]; then
-    _pid=$(ps -eo pid=,comm=,args= 2>/dev/null | awk -v j="$_jar" '$2 ~ /java/ && index($0,j) {print $1}' | head -1)
-  fi
+fi
+if [ -z "$_pid" ]; then
+  for _p in $_pids; do _pid=$_p; break; done
 fi
 echo "$_pid"
+echo '__PIDS__'
+echo "$_pids"
 
 echo '__LOGS__'
 _snap=@SNAP@
@@ -791,7 +999,34 @@ done
 IFS=$_old_ifs
 
 echo '__PORTS__'
-_laddr=$( (ss -lnt 2>/dev/null | awk 'NR>1 {print $4}'; netstat -lnt 2>/dev/null | awk 'NR>2 {print $4}') 2>/dev/null)
+# 一次把「监听表」和「端口 → 占用进程」都拿回来。
+#
+# _laddr   所有在监听的地址（拿来比对端口号）
+# _owners  "端口:占用进程号" —— 占着这个端口的**是谁**
+#
+# _owners 是关键：光知道"端口在监听"没用，得知道**谁**占着。
+# 上次留下的老进程还占着端口时，新版本根本绑不上这个端口、起来就退 ——
+# 那时候报"成功"就是骗人。
+_ss=$(ss -lntp 2>/dev/null)
+_net=$(netstat -lntp 2>/dev/null)
+_laddr=$(printf '%s\n%s\n' "$_ss" "$_net" | awk '{ if (NF >= 4 && ($1 == "LISTEN" || $6 == "LISTEN")) print $4 }')
+_owners=$(printf '%s\n%s\n' "$_ss" "$_net" | awk '
+  { if (NF < 4) next
+    if ($1 != "LISTEN" && $6 != "LISTEN") next
+    n = split($4, a, ":"); if (n < 2) next
+    p = a[n]; if (p !~ /^[0-9]+$/) next
+    pid = ""
+    for (i = 5; i <= NF; i++) {
+      if ($i ~ /pid=[0-9]+/) {
+        s = $i; sub(/^.*pid=/, "", s); sub(/[^0-9].*$/, "", s)
+        if (s != "") { pid = s; break }
+      }
+    }
+    if (pid == "" && NF >= 7 && $7 ~ /^[0-9]+\//) {
+      s = $7; sub(/\/.*$/, "", s); if (s ~ /^[0-9]+$/) pid = s
+    }
+    if (pid != "") print p ":" pid
+  }')
 _is_listening() {
   for _a in $_laddr; do
     case "$_a" in
@@ -804,20 +1039,31 @@ _is_listening() {
 _cands=""
 [ -n "@USERPORT@" ] && _cands="@USERPORT@"
 [ -n "$_logport" ] && _cands="$_cands $_logport"
-if [ -n "$_pid" ]; then
-  _pp=$( (ss -lntp 2>/dev/null | grep -F "pid=$_pid," | awk '{print $4}'; netstat -lntp 2>/dev/null | grep -F "$_pid/" | awk '{print $4}') 2>/dev/null)
-  for _a in $_pp; do
-    _p=${_a##*:}
-    case "$_p" in ''|*[!0-9]*) continue ;; esac
-    _cands="$_cands $_p"
+# 本次进程（_pids 里任意一个）持有的端口，也是候选。
+for _o in $_owners; do
+  case "$_o" in
+    *:*) ;;
+    *) continue ;;
+  esac
+  _op=${_o%%:*}
+  _oq=${_o##*:}
+  for _p in $_pids; do
+    if [ "$_oq" = "$_p" ]; then _cands="$_cands $_op"; fi
   done
-fi
+done
 _seen=""
 for _p in $_cands; do
   case " $_seen " in *" $_p "*) continue ;; esac
   _seen="$_seen $_p"
   _lis=0
   _is_listening "$_p" && _lis=1
+  # 谁占着这个端口 —— 拿不到就是空（远端没权限看别人的进程占口）。
+  _owner=""
+  for _o in $_owners; do
+    case "$_o" in
+      "$_p":*) _owner=${_o#*:}; break ;;
+    esac
+  done
   _code="-"
   if command -v curl >/dev/null 2>&1; then
     _code=$(curl -s -o /dev/null -w '%{http_code}' -m @CURLTIMEOUT@ "http://127.0.0.1:$_p/" 2>/dev/null)
@@ -825,7 +1071,7 @@ for _p in $_cands; do
   elif command -v wget >/dev/null 2>&1; then
     if wget -q -O /dev/null -T @CURLTIMEOUT@ "http://127.0.0.1:$_p/" 2>/dev/null; then _code=200; else _code=000; fi
   fi
-  echo "$_p:$_lis:$_code"
+  echo "$_p:$_lis:$_code:$_owner"
 done
 
 echo '__HTTP__'

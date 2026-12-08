@@ -16,7 +16,7 @@ func TestJudgeLogStarted(t *testing.T) {
 			"2026-12-03 10:00:12 INFO  ... Started ApplicationName in 12.345 seconds",
 		},
 	}
-	alive, reason, text, source := judge(one)
+	alive, reason, text, source := judge(one, nil)
 	if !alive {
 		t.Fatalf("日志确认启动完成时应当判定为已启动，实际 reason=%q", reason)
 	}
@@ -35,7 +35,7 @@ func TestJudgeLogStarted(t *testing.T) {
 // TestJudgeHTTP 健康检查返回 2xx 判定为已启动。
 func TestJudgeHTTP(t *testing.T) {
 	one := probeOnceResult{http: "200"}
-	alive, reason, _, source := judge(one)
+	alive, reason, _, source := judge(one, nil)
 	if !alive {
 		t.Fatalf("健康检查 200 应当判定为已启动，实际 reason=%q", reason)
 	}
@@ -53,7 +53,7 @@ func TestJudgePortListening(t *testing.T) {
 		pid:   4242,
 		ports: []portState{{Port: 8080, Listening: true, HTTP: "200"}},
 	}
-	alive, reason, _, source := judge(one)
+	alive, reason, _, source := judge(one, nil)
 	if !alive {
 		t.Fatalf("端口在监听时应当判定为已启动，实际 reason=%q", reason)
 	}
@@ -74,7 +74,7 @@ func TestJudgeProcessAloneIsNotReady(t *testing.T) {
 		pid:   4242,
 		ports: []portState{{Port: 8080, Listening: false, HTTP: "-"}},
 	}
-	alive, reason, _, source := judge(one)
+	alive, reason, _, source := judge(one, nil)
 	if alive {
 		t.Fatal("进程存在但端口没监听时不应判定为已启动")
 	}
@@ -92,7 +92,7 @@ func TestJudgeProcessAloneIsNotReady(t *testing.T) {
 // TestJudgeNoCurlFallback 远端没有 curl 时（NOCURL）且没有端口，不应误判为已启动。
 func TestJudgeNoCurlFallback(t *testing.T) {
 	one := probeOnceResult{http: "NOCURL"}
-	alive, _, _, _ := judge(one)
+	alive, _, _, _ := judge(one, nil)
 	if alive {
 		t.Fatal("没有 curl 且没有端口时不应判定为已启动")
 	}
@@ -100,7 +100,7 @@ func TestJudgeNoCurlFallback(t *testing.T) {
 
 // TestJudgeNotAlive 什么都没抓到时判定为未启动。
 func TestJudgeNotAlive(t *testing.T) {
-	alive, reason, _, _ := judge(probeOnceResult{})
+	alive, reason, _, _ := judge(probeOnceResult{}, nil)
 	if alive {
 		t.Fatal("什么都没有时不应判定为已启动")
 	}
@@ -452,7 +452,7 @@ func TestListeningPortFallsBackToFirstListening(t *testing.T) {
 	if got := one.listeningPort(); got != 40403 {
 		t.Fatalf("应当退回第一个在监听的端口 40403，实际 %d", got)
 	}
-	alive, _, _, source := judge(one)
+	alive, _, _, source := judge(one, nil)
 	if !alive {
 		t.Fatal("端口在监听就算就绪，不该要求 HTTP 必须有响应")
 	}
