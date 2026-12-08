@@ -110,7 +110,7 @@ export default function App() {
   // phaseState：整体状态（idle 空闲 / running 进行中 / done 已完成 / failed 失败）
   // 两者分开，是为了让「部署结束后步骤条保持全绿」而不是重置成未开始。
   const [phase, setPhase] = useState('')
-  const [phaseState, setPhaseState] = useState<'idle' | 'running' | 'done' | 'failed'>('idle')
+  const [phaseState, setPhaseState] = useState<'idle' | 'running' | 'done' | 'failed' | 'cancelled'>('idle')
   // 本次部署要不要走「分支副本」这一步（本地分支和配置分支不一致时才有）。
   // 它决定步骤条上多不多出那一格 —— 不该出现一个不会发生的步骤。
   const [branchStep, setBranchStep] = useState(false)
@@ -327,6 +327,7 @@ export default function App() {
         startupSource?: string
         startupPort?: number
         rolledBack?: boolean
+        cancelled?: boolean
       }) => {
         setRunning(false)
         setDurationMs(e.durationMs ?? 0)
@@ -339,6 +340,21 @@ export default function App() {
           setPhase('done')
           setPhaseState('done')
           setStatus('部署完成')
+        } else if (e.cancelled) {
+          // **用户主动取消 —— 这不是失败。**
+          // 以前一律写成「部署失败：部署已取消」，用户看着莫名其妙：
+          // 是他自己按的取消，凭什么叫失败。
+          if (e.phase) setPhase(e.phase)
+          setPhaseState('cancelled')
+          setStatus('部署已取消')
+          // 取消也给「重试」—— 用户取消往往是因为按错了或者想改主意，
+          // 马上能重来一次比什么都强。
+          const tc = deployTargetRef.current
+          setFailure(
+            tc
+              ? { appId: tc.appId, appName: tc.appName, mode: tc.mode, error: e.error, cancelled: true }
+              : { appId: 0, appName: '', mode: 'full', error: e.error, cancelled: true },
+          )
         } else {
           // 失败：停在出错的那一步，把该步标红
           if (e.phase) setPhase(e.phase)
@@ -619,7 +635,8 @@ export default function App() {
       .slice(-20)
       .map((l) => `${l.ts}  [${l.level}] ${l.text}`)
       .join('\n')
-    const text = `部署失败：${failure.error}\n\n最近日志：\n${tail}`
+    const text =
+      (failure.cancelled ? '部署已取消' : `部署失败：${failure.error}`) + `\n\n最近日志：\n${tail}`
     navigator.clipboard?.writeText(text)
     notify('失败信息已复制到剪贴板', 'ok')
   }
@@ -1069,7 +1086,14 @@ export default function App() {
             'status-item ' +
             // 失败时必须是红的 —— 原来只看 running，失败后 running=false
             // 就落到了 status-ok（绿色），文字写着「部署失败」圆点却是绿的。
-            (running ? 'status-warn' : phaseState === 'failed' ? 'status-err' : 'status-ok')
+            // 取消是黄的：既不是成功也不是失败。
+            (running
+              ? 'status-warn'
+              : phaseState === 'failed'
+                ? 'status-err'
+                : phaseState === 'cancelled'
+                  ? 'status-warn'
+                  : 'status-ok')
           }
         >
           <span className="phase-dot" style={{ width: 5, height: 5 }} />

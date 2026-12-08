@@ -82,8 +82,8 @@ interface Props {
   logs: LogLine[]
   pct: number
   phase: string
-  /** idle 空闲 / running 进行中 / done 已完成 / failed 失败 */
-  phaseState: 'idle' | 'running' | 'done' | 'failed'
+  /** idle 空闲 / running 进行中 / done 已完成 / failed 失败 / cancelled 已取消 */
+  phaseState: 'idle' | 'running' | 'done' | 'failed' | 'cancelled'
   running: boolean
   hasApp: boolean
   /** 当前应用是否开了启动探活（决定步骤条要不要显示第 7 步）。 */
@@ -281,9 +281,10 @@ export default function Console(p: Props) {
    */
   const stepState = (i: number): string => {
     if (phaseState === 'done') return 'done'
-    if (phaseState === 'failed') {
+    if (phaseState === 'failed' || phaseState === 'cancelled') {
       // 出错阶段不在六步之内（例如「建立连接」失败）→ 第一步标红，
       // 至少让用户看到"卡在哪一环"，而不是整条灰着。
+      // 取消也走这条：停在用户按下取消的那一步。
       if (currentIndex < 0) return i === 0 ? 'err' : ''
       if (i < currentIndex) return 'done'
       if (i === currentIndex) return 'err'
@@ -301,11 +302,13 @@ export default function Console(p: Props) {
   const stateLabel =
     phaseState === 'done'
       ? '部署完成'
-      : phaseState === 'failed'
-        ? `${PHASE_TEXT[phase] ?? '部署'}失败`
-        : running
-          ? (PHASE_TEXT[phase] ?? '处理中')
-          : '空闲'
+      : phaseState === 'cancelled'
+        ? '部署已取消'
+        : phaseState === 'failed'
+          ? `${PHASE_TEXT[phase] ?? '部署'}失败`
+          : running
+            ? (PHASE_TEXT[phase] ?? '处理中')
+            : '空闲'
 
   return (
     <section className="console">
@@ -314,7 +317,15 @@ export default function Console(p: Props) {
         <span
           className={
             'phase' +
-            (running ? ' running' : phaseState === 'done' ? ' ok' : phaseState === 'failed' ? ' err' : '')
+            (running
+              ? ' running'
+              : phaseState === 'done'
+                ? ' ok'
+                : phaseState === 'failed'
+                  ? ' err'
+                  : phaseState === 'cancelled'
+                    ? ' cancelled'
+                    : '')
           }
         >
           <span className="phase-dot" />

@@ -11,6 +11,7 @@ import type {
   Settings,
 } from '../types'
 import {
+  IconBranch,
   IconChevron,
   IconFolderOpen,
   IconLog,
@@ -268,17 +269,17 @@ function FactsRow({ app }: { app: AppItem }) {
 }
 
 /**
- * 「部署分支」状态行。
+ * 「部署分支」指示器 —— 放在标题正下方，**永远一眼可见**。
  *
- * 分支以前**只在「编辑应用」弹窗里有** —— 主界面上一眼看不到，
- * 用户根本不知道自己下次会打哪个分支（用户 12-08 提的）。
+ * 之前这一行在「本地构建」区，位于详情面板的下半截：
+ * 窗口矮一点、或者底部的部署日志面板高一点，就被挡在下面了，
+ * 用户根本看不见自己配的是哪个分支（用户 12-08 09:42 反馈：
+ * 「你说有我怎么看不到」）。
+ * 现在挪到标题下面 —— 不用滚，也不会被日志面板吃掉。
  *
- * 两件事：
- *   - 配置里指定的分支（app.branch，免费，直接在数据里）；
- *   - 本地当前在哪个分支上（要点一下查，跑一次 git）。
- * 两个不一致时标出来 —— 打错分支上线是很疼的事。
+ * 点一下查本地当前在哪个分支上；不一致时变黄并写清楚。
  */
-function BranchRow({ app }: { app: AppItem }) {
+function BranchChip({ app }: { app: AppItem }) {
   const [st, setSt] = useState<BranchCheck | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -296,34 +297,28 @@ function BranchRow({ app }: { app: AppItem }) {
     }
   }
 
+  const differs = !!st?.differs
+
   return (
-    <>
-      <dt>部署分支</dt>
-      <dd>
-        <span className="proc-state">
-          {app.branch ? (
-            <span className="mono">{app.branch}</span>
-          ) : (
-            <span className="muted">未指定（跟随本地当前分支）</span>
-          )}
-          {st && st.differs && (
-            <span className="branch-warn">
-              · 本地当前是 {st.current}，和部署分支不一致 —— 部署时会先问一遍
-            </span>
-          )}
-          <button
-            className="btn btn-sm btn-icon"
-            onClick={() => void check()}
-            disabled={busy}
-            title="查一下本地当前在哪个分支上"
-            aria-label="查询本地当前分支"
-          >
-            <IconRefresh size={13} />
-          </button>
+    <div className="branch-chip-row">
+      <span className="branch-chip-label">部署分支</span>
+      <button
+        className={'branch-chip' + (differs ? ' warn' : '')}
+        onClick={() => void check()}
+        disabled={busy}
+        title="点一下查本地当前在哪个分支上"
+        aria-label="查询本地当前分支"
+      >
+        <IconBranch size={12} />
+        {app.branch || '跟随当前分支'}
+      </button>
+      {differs && (
+        <span className="branch-warn">
+          本地当前是 {st?.current}，和部署分支不一致 —— 部署时会先问一遍
         </span>
-        {err && <span className="muted"> 查不到：{err}</span>}
-      </dd>
-    </>
+      )}
+      {err && <span className="muted">查不到：{err}</span>}
+    </div>
   )
 }
 
@@ -491,6 +486,8 @@ export default function DetailPanel(p: Props) {
         <div className="detail-title">
           <h1>{a.name}</h1>
           <div className="sub">{a.jarName}</div>
+          {/* 部署分支放标题正下方 —— 放「本地构建」区会被日志面板挡住看不见。 */}
+          <BranchChip app={a} />
         </div>
         <div className="detail-actions">
           <button
@@ -584,7 +581,6 @@ export default function DetailPanel(p: Props) {
           <dd>
             <PathCell value={a.localProjectPath} onReveal={p.onReveal} />
           </dd>
-          <BranchRow app={a} />
           <dt>Maven 模块</dt>
           <dd className="mono">{a.mavenModule || <span className="muted">整包构建</span>}</dd>
         </dl>

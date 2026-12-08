@@ -166,6 +166,16 @@ export const IconStop = (p: P) => (
   </Base>
 )
 
+/** git 分支：一条竖线 + 两个圆点 + 一条弧线。 */
+export const IconBranch = (p: P) => (
+  <Base {...p}>
+    <line x1="6" y1="3" x2="6" y2="15" />
+    <circle cx="6" cy="18" r="3" />
+    <circle cx="18" cy="6" r="3" />
+    <path d="M18 9a9 9 0 0 1-9 9" />
+  </Base>
+)
+
 export const IconFolder = (p: P) => (
   <Base {...p}>
     <path d="M4 20a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4.6a2 2 0 0 1 1.6.8L11.8 6H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2Z" />

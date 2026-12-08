@@ -1148,6 +1148,11 @@ mark.hit {
   background: var(--err);
 }
 
+/* 取消不是失败 —— 黄灯，跟"正在跑"一个色系但更静态。 */
+.phase.cancelled .phase-dot {
+  background: var(--warn);
+}
+
 @keyframes pulse {
   0%,
   100% {
@@ -1603,6 +1608,59 @@ mark.hit {
 /* 分支不一致的提示 —— 打错分支上线是很疼的事，得显眼。 */
 .branch-warn {
   color: var(--warn-text);
+}
+
+/* ── 部署分支指示器（标题正下方，永远可见）─────────────────────────
+   用户 12-08 09-42：「你说有我怎么看不到」——
+   之前这行在「本地构建」区，位置在详情面板下半截，
+   窗口一矮就被底部的部署日志面板挡住了。挪到标题下面。 */
+
+.branch-chip-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-top: 7px;
+}
+
+.branch-chip-label {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.branch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.branch-chip:hover:not(:disabled) {
+  border-color: var(--border-hover);
+  color: var(--text);
+}
+
+.branch-chip:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* 分支不一致 —— 变黄，跟部署前体检的阈值一个颜色。 */
+.branch-chip.warn {
+  border-color: var(--warn);
+  color: var(--warn-text);
+  background: var(--warn-soft);
 }
 
 .btn-block {

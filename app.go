@@ -638,6 +638,11 @@ type DeployDoneEvent struct {
 	StartupPort int `json:"startupPort"`
 	// RolledBack 这次失败之后已经自动回滚了（线上跑的是旧版本）。
 	RolledBack bool `json:"rolledBack"`
+	// Cancelled 用户中途点了取消。
+	//
+	// **取消不是失败** —— 用户按了取消只是"别继续了"，
+	// 前端要写「部署已取消」，不能写「部署失败：部署已取消」。
+	Cancelled bool `json:"cancelled"`
 }
 
 // ─── 日志批处理 ──────────────────────────────────────────────────────────────
@@ -887,6 +892,7 @@ func (a *App) StartDeploy(appID int, mode string, rollbackVersion string) error 
 			StartupSource: result.StartupSource,
 			StartupPort:   result.StartupPort,
 			RolledBack:    result.RolledBack,
+			Cancelled:     status == "cancelled",
 		})
 	}()
 

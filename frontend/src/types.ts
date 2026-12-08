@@ -231,6 +231,8 @@ export interface DeployFailure {
   mode: DeployMode
   /** 失败原因（后端给的原始信息）。 */
   error: string
+  /** 是用户主动取消的（取消不是失败，措辞要分开）。 */
+  cancelled?: boolean
 }
 
 /** 远端部署目录里的一个日志文件。 */
