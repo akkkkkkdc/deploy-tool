@@ -34,7 +34,11 @@ func baselinePIDs(b []BaselineApp) []int {
 	return out
 }
 
-// baselineScriptTemplate 扫一遍远端「命令行里带着这个 jar」的 java 进程。
+// baselineScriptTemplate 扫一遍远端「属于这个应用的」java 进程。
+//
+// 认一个进程算不算「这个应用」，用两条：
+//   - 命令行里带着这个 jar；
+//   - 或者工作目录就是这个部署目录（jar 改名时靠这条认出来）。
 //
 // 输出的每一行是：进程号 + 它占着的监听端口（空格分隔，可能为空）。
 //
@@ -62,12 +66,26 @@ _owners=$( (ss -lntp 2>/dev/null; netstat -lntp 2>/dev/null) | awk '
   }')
 echo '__BASE__'
 _found=""
+# 部署目录的真实路径 —— 目录里带软链时 /proc/<pid>/cwd 给的是真实路径。
+_realdir=$(readlink -f "$_dir" 2>/dev/null)
 for _d in /proc/[0-9]*; do
   _c=""
   [ -r "$_d/comm" ] || continue
   read -r _c < "$_d/comm" 2>/dev/null
   case "$_c" in java*) ;; *) continue ;; esac
-  if tr '\0' ' ' < "$_d/cmdline" 2>/dev/null | grep -qF -- "$_jar"; then
+  _cwd=$(readlink "$_d/cwd" 2>/dev/null)
+  _match=0
+  if tr '\0' ' ' < "$_d/cmdline" 2>/dev/null | grep -qF -- "$_jar"; then _match=1; fi
+  # jar 改名时（版本号变了）上一版进程的命令行里没有新 jar 名，
+  # 只按名字找就找不着它 —— 基线恒为空，老进程占着端口时会被当成
+  # 「认不出占用者」，又回到「端口在监听就算成功」的老毛病。
+  #
+  # 补一条「工作目录 == 部署目录」：同一个应用就是从这个目录起的。
+  if [ "$_match" = "0" ] && [ -n "$_cwd" ]; then
+    if [ "$_cwd" = "$_dir" ]; then _match=1; fi
+    if [ "$_match" = "0" ] && [ -n "$_realdir" ] && [ "$_cwd" = "$_realdir" ]; then _match=1; fi
+  fi
+  if [ "$_match" = "1" ]; then
     _p=${_d#/proc/}
     _found="$_found $_p"
     _pp=""
@@ -80,11 +98,23 @@ for _d in /proc/[0-9]*; do
   fi
 done
 if [ -z "$_found" ]; then
-  ps -eo pid=,comm=,args= 2>/dev/null | awk -v j="$_jar" '$2 ~ /java/ && index($0,j) {print $1}'
+  # 没有 /proc 的机器（少见）退回 ps，同样放宽：带 jar 名或带部署目录都算。
+  ps -eo pid=,comm=,args= 2>/dev/null | awk -v j="$_jar" -v d="$_dir" '$2 ~ /java/ && (index($0,j) || (length(d) > 4 && index($0,d))) {print $1}'
 fi
 }`
 
-// CaptureAppBaseline 部署启动之前扫一次远端「命令行里带着这个 jar」的进程。
+// baselineScript 拼出扫基线要跑的 shell 命令。
+//
+// 单独抽出来是为了能在测试里拿真的 shell 跑 —— 这段脚本是拼出来的字符串，
+// 编译器跟 go vet 都发现不了它的毛病。
+func baselineScript(dir, jarName string) string {
+	return strings.NewReplacer(
+		"@DIR@", shQuote(normalizeRemoteDir(dir)),
+		"@JAR@", shQuote(strings.TrimSpace(jarName)),
+	).Replace(baselineScriptTemplate)
+}
+
+// CaptureAppBaseline 部署启动之前扫一次远端「属于这个应用的」进程。
 //
 // 返回空切片（不是 nil）—— 调用方会直接遍历。
 // 抓不到不算错：调用方会放宽探活判定，并在日志里说清楚。
@@ -94,12 +124,10 @@ func CaptureAppBaseline(conn *sshx.Conn, dir, jarName string) ([]BaselineApp, er
 	if jarName == "" {
 		return out, fmt.Errorf("没有 jar 名，无法扫描同名进程")
 	}
-	cmd := strings.NewReplacer(
-		"@DIR@", shQuote(normalizeRemoteDir(dir)),
-		"@JAR@", shQuote(jarName),
-	).Replace(baselineScriptTemplate)
+	nd := normalizeRemoteDir(dir)
+	cmd := baselineScript(nd, jarName)
 
-	raw, err := conn.ExecCapture("cd " + shQuote(normalizeRemoteDir(dir)) + " && " + cmd)
+	raw, err := conn.ExecCapture("cd " + shQuote(nd) + " && " + cmd)
 	if err != nil && strings.TrimSpace(raw) == "" {
 		return out, err
 	}
@@ -133,6 +161,15 @@ func CaptureAppBaseline(conn *sshx.Conn, dir, jarName string) ([]BaselineApp, er
 func portsText(ports []int) string {
 	out := make([]string, 0, len(ports))
 	for _, p := range ports {
+		out = append(out, strconv.Itoa(p))
+	}
+	return strings.Join(out, ", ")
+}
+
+// pidsText 把进程号列表写成 "129359, 129360"。
+func pidsText(pids []int) string {
+	out := make([]string, 0, len(pids))
+	for _, p := range pids {
 		out = append(out, strconv.Itoa(p))
 	}
 	return strings.Join(out, ", ")

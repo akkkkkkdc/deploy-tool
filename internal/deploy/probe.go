@@ -400,8 +400,15 @@ func judge(one probeOnceResult, baseline map[int]bool) (alive bool, reason strin
 		return true, fmt.Sprintf("日志确认启动完成：%s", m[0]), m[0], "log"
 	}
 	// ② 健康检查 URL 可用。
+	//
+	// 但**不能只看响应码**：老配置里填了健康检查地址、上一版的老进程还占着
+	// 那个端口时，老进程会替新进程应答 2xx —— 照着它报「部署成功」，
+	// 新版本其实已经起不来了。这跟端口那一层是同一个洞，必须一起堵。
 	if one.http != "" && one.http != "NOCURL" && one.http != "000" && one.http != "-" {
 		if code, err := strconv.Atoi(one.http); err == nil && code >= 200 && code < 400 {
+			if bad := one.httpStale(baseline); bad != "" {
+				return false, bad, "", ""
+			}
 			return true, fmt.Sprintf("健康检查返回 %d", code), "", "http"
 		}
 	}
@@ -486,6 +493,83 @@ func (r probeOnceResult) oldAlive(baseline map[int]bool) bool {
 		return true
 	}
 	return false
+}
+
+// httpStale 判断「健康检查的应答是不是老进程给的」。
+//
+// 返回空串 = 没有这个问题；返回非空 = 有问题，说明文字。
+//
+// 只有**有证据**才下结论（应答的是基线里的老进程、或者占着这个端口的
+// 根本不是本次启动的应用）。认不出应答的是谁时，只要部署前就有同名进程
+// 还活着就不敢凭这个判成功 —— 这跟端口那一层的口径一致。
+func (r probeOnceResult) httpStale(baseline map[int]bool) string {
+	if r.httpPort > 0 {
+		for _, p := range r.ports {
+			if p.Port != r.httpPort {
+				continue
+			}
+			if p.Owner > 0 {
+				if baseline[p.Owner] {
+					return fmt.Sprintf(
+						"健康检查有响应，但应答的是部署前就存在的旧进程（PID %d）—— 本次启动的进程没有起来",
+						p.Owner)
+				}
+				if len(r.pids) > 0 && !r.hasPID(p.Owner) {
+					return fmt.Sprintf(
+						"健康检查有响应，但占着端口 %d 的是别的进程（PID %d），不是本次启动的应用",
+						p.Port, p.Owner)
+				}
+			}
+			break
+		}
+	}
+	// 认不出应答的是谁 —— 部署前就有同名进程还活着时，不能凭这个判成功。
+	if r.oldAlive(baseline) {
+		return "健康检查有响应，但没能确认应答的是谁，而部署前就有同名进程在跑 —— 不能算本次启动成功"
+	}
+	return ""
+}
+
+// urlPort 从健康检查 URL 里取端口号；取不到返回 0。
+func urlPort(raw string) int {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return 0
+	}
+	if i := strings.Index(u, "://"); i >= 0 {
+		u = u[i+3:]
+	}
+	if i := strings.IndexAny(u, "/?#"); i >= 0 {
+		u = u[:i]
+	}
+	if at := strings.LastIndex(u, "@"); at >= 0 {
+		u = u[at+1:]
+	}
+	// IPv6 字面量：[::1]:8080
+	if strings.HasPrefix(u, "[") {
+		end := strings.Index(u, "]")
+		if end < 0 {
+			return 0
+		}
+		rest := u[end+1:]
+		if !strings.HasPrefix(rest, ":") {
+			return 0
+		}
+		return validPort(rest[1:])
+	}
+	if i := strings.LastIndex(u, ":"); i >= 0 {
+		return validPort(u[i+1:])
+	}
+	return 0
+}
+
+// validPort 把字符串转成合法端口号；不合法返回 0。
+func validPort(s string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n <= 0 || n > 65535 {
+		return 0
+	}
+	return n
 }
 
 // sourceText 把判定来源翻译成人话。
@@ -621,6 +705,11 @@ type probeOnceResult struct {
 	ports []portState
 	// http 健康检查响应码。
 	http string
+	// httpPort 健康检查打的是哪个端口（0 = 没配 URL 或 URL 里没写端口）。
+	//
+	// 用来判断「应答的是不是部署前就存在的旧进程」——
+	// 老进程还在应答时，2xx 不能算本次启动成功。
+	httpPort int
 	// logs 本次启动新写出来的日志，按文件分开。
 	logs []ProbeLogFile
 	// logFile 实际读的日志文件（第一个）。
@@ -740,7 +829,36 @@ func probeOnce(conn *sshx.Conn, opt ProbeOptions) probeOnceResult {
 		// 命令压根没跑成 —— ran 保持 false，调用方不能把它当成「应用没起来」。
 		return probeOnceResult{ran: false}
 	}
-	return parseProbeOutput(out)
+	r := parseProbeOutput(out)
+	// 健康检查打在哪个端口上 —— 判断「应答的是不是老进程」要用。
+	r.httpPort = urlPort(opt.URL)
+	return r
+}
+
+// parsePortLine 解析一行端口信息。
+//
+// 格式： 端口:是否在监听:HTTP 响应码[:占用进程号]
+//
+// 例： 9500:1:200:129359
+func parsePortLine(l string) (portState, bool) {
+	parts := strings.Split(l, ":")
+	if len(parts) < 2 {
+		return portState{}, false
+	}
+	p, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+	if err != nil || p <= 0 || p > 65535 {
+		return portState{}, false
+	}
+	st := portState{Port: p, Listening: parts[1] == "1", HTTP: "-"}
+	if len(parts) >= 3 {
+		st.HTTP = parts[2]
+	}
+	if len(parts) >= 4 {
+		if o, err := strconv.Atoi(strings.TrimSpace(parts[3])); err == nil && o > 0 {
+			st.Owner = o
+		}
+	}
+	return st, true
 }
 
 // parseProbeOutput 解析探活命令的输出。
@@ -777,6 +895,33 @@ func parseProbeOutput(out string) probeOnceResult {
 		line = strings.TrimRight(line, "\r")
 		trimmed := strings.TrimSpace(line)
 
+		// 标记有可能被粘在上一行尾巴上（远端日志末尾没有换行符时）。
+		//
+		// 所以不能只比对「整行等于标记」—— 粘住就匹配不上，
+		// 整段端口信息会被当成日志正文丢掉，端口归属这一层判定等于没做。
+		// 这里改成「行内包含标记」，并把粘住的前半截还原成日志正文。
+		if i := strings.Index(trimmed, "__PORTS__"); i >= 0 {
+			if head := strings.TrimRight(trimmed[:i], " \t"); head != "" && section == "logs" && inBody && curFile != "" {
+				curLines = append(curLines, head)
+			}
+			flush()
+			section = "ports"
+			if rest := strings.TrimSpace(trimmed[i+len("__PORTS__"):]); rest != "" {
+				if st, ok := parsePortLine(rest); ok {
+					r.ports = append(r.ports, st)
+				}
+			}
+			continue
+		}
+		if i := strings.Index(trimmed, "__HTTP__"); i >= 0 {
+			flush()
+			section = "http"
+			if rest := strings.TrimSpace(trimmed[i+len("__HTTP__"):]); rest != "" {
+				r.http = strings.TrimSpace(r.http + rest)
+			}
+			continue
+		}
+
 		if section == "logs" {
 			switch {
 			case strings.HasPrefix(trimmed, "__DT_FILE__"):
@@ -786,14 +931,6 @@ func parseProbeOutput(out string) probeOnceResult {
 				continue
 			case trimmed == "__DT_BODY__":
 				inBody = true
-				continue
-			case trimmed == "__PORTS__":
-				flush()
-				section = "ports"
-				continue
-			case trimmed == "__HTTP__":
-				flush()
-				section = "http"
 				continue
 			}
 			if inBody && curFile != "" {
@@ -808,12 +945,6 @@ func parseProbeOutput(out string) probeOnceResult {
 			continue
 		case "__PIDS__":
 			section = "pids"
-			continue
-		case "__PORTS__":
-			section = "ports"
-			continue
-		case "__HTTP__":
-			section = "http"
 			continue
 		case "__LOGS__":
 			section = "logs"
@@ -837,25 +968,9 @@ func parseProbeOutput(out string) probeOnceResult {
 			if l == "" {
 				continue
 			}
-			// 格式： 端口:是否在监听:HTTP 响应码[:占用进程号]
-			parts := strings.Split(l, ":")
-			if len(parts) < 2 {
-				continue
+			if st, ok := parsePortLine(l); ok {
+				r.ports = append(r.ports, st)
 			}
-			p, err := strconv.Atoi(parts[0])
-			if err != nil || p <= 0 || p > 65535 {
-				continue
-			}
-			st := portState{Port: p, Listening: parts[1] == "1", HTTP: "-"}
-			if len(parts) >= 3 {
-				st.HTTP = parts[2]
-			}
-			if len(parts) >= 4 {
-				if o, err := strconv.Atoi(strings.TrimSpace(parts[3])); err == nil && o > 0 {
-					st.Owner = o
-				}
-			}
-			r.ports = append(r.ports, st)
 		case "http":
 			r.http = strings.TrimSpace(r.http + trimmed)
 		}
@@ -881,6 +996,9 @@ func parseProbeOutput(out string) probeOnceResult {
 const probeScriptTemplate = `{
 _dir=@DIR@
 _jar=@JAR@
+# 部署目录的真实路径 —— 目录里带软链时，/proc/<pid>/cwd 给的是真实路径，
+# 跟字面路径对不上，两个都留着比。
+_realdir=$(readlink -f "$_dir" 2>/dev/null)
 echo '__PID__'
 _pid=""
 _pid_any=""
@@ -899,17 +1017,31 @@ for _d in /proc/[0-9]*; do
   # 会把这个进程误当成"没读到"。读不到就让它留空，由下面的 case 过滤。
   read -r _c < "$_d/comm" 2>/dev/null
   case "$_c" in java*) ;; *) continue ;; esac
-  if tr '\0' ' ' < "$_d/cmdline" 2>/dev/null | grep -qF -- "$_jar"; then
+  _cwd=$(readlink "$_d/cwd" 2>/dev/null)
+  _match=0
+  if tr '\0' ' ' < "$_d/cmdline" 2>/dev/null | grep -qF -- "$_jar"; then _match=1; fi
+  # 认「同一个应用」不能只认 jar 名：两次部署之间 jar 改名了
+  # （app-1.1.0.jar → app-1.2.0.jar），上一版进程的命令行里没有新 jar 名，
+  # 按名字找根本找不着它 —— 老进程占着端口时就会被当成「别的程序占端口」。
+  #
+  # 补一条「工作目录 == 部署目录」：同一个应用就是从这个目录起的。
+  if [ "$_match" = "0" ] && [ -n "$_cwd" ]; then
+    if [ "$_cwd" = "$_dir" ]; then _match=1; fi
+    if [ "$_match" = "0" ] && [ -n "$_realdir" ] && [ "$_cwd" = "$_realdir" ]; then _match=1; fi
+  fi
+  if [ "$_match" = "1" ]; then
     _p=${_d#/proc/}
     _pids="$_pids $_p"
     [ -z "$_pid_any" ] && _pid_any=$_p
-    _cwd=$(readlink "$_d/cwd" 2>/dev/null)
-    if [ -z "$_pid" ] && [ -n "$_cwd" ] && [ "$_cwd" = "$_dir" ]; then _pid=$_p; fi
+    if [ -z "$_pid" ] && [ -n "$_cwd" ]; then
+      if [ "$_cwd" = "$_dir" ] || { [ -n "$_realdir" ] && [ "$_cwd" = "$_realdir" ]; }; then _pid=$_p; fi
+    fi
   fi
 done
 if [ -z "$_pids" ]; then
   # 没有 /proc 的机器（少见）退回 ps。
-  _pids=$(ps -eo pid=,comm=,args= 2>/dev/null | awk -v j="$_jar" '$2 ~ /java/ && index($0,j) {print $1}')
+  # 同样放宽：命令行里带 jar 名 **或** 带部署目录的都算。
+  _pids=$(ps -eo pid=,comm=,args= 2>/dev/null | awk -v j="$_jar" -v d="$_dir" '$2 ~ /java/ && (index($0,j) || (length(d) > 4 && index($0,d))) {print $1}')
 fi
 if [ -z "$_pid" ]; then
   _pid="$_pid_any"
@@ -936,7 +1068,13 @@ for _f in @CANDS@; do
     /*) _abs="$_f" ;;
     *)  _abs="$_dir/$_f" ;;
   esac
-  case " $_done " in *" $_abs "*) continue ;; esac
+  # 去重用**逐个比对**，不用 case 的通配匹配 ——
+  # 路径里带 * ? [ ] 时，case 会把它当通配符，去重误判，那个日志文件就漏读了。
+  _dup=0
+  for _seen1 in $_done; do
+    if [ "$_seen1" = "$_abs" ]; then _dup=1; break; fi
+  done
+  [ "$_dup" = "1" ] && continue
   _done="$_done $_abs"
   set -- "$@" "$_abs"
 done
@@ -997,6 +1135,23 @@ for _line in $_todo; do
   fi
 done
 IFS=$_old_ifs
+# IFS 原本是空的话，恢复成空会让后面所有不带引号的展开都不再分词 ——
+# $_owners / $_laddr 会整个变成一个词，脚本后半段全废。
+# 这种情况下用 shell 的默认值。
+case "$IFS" in '') IFS="$(printf ' \t\n')" ;; esac
+
+# 补一个换行再往下走。
+#
+# 日志正文是 tail 出来的，**tail 不会给最后一行补换行符**。
+# 远端日志文件末尾没有换行时（应用写到一半被 kill、异常堆栈没收尾、
+# 非 Spring 应用随手写的日志……），下面的 __PORTS__ 会被粘在日志行尾：
+#
+#   ...Started App in 12.345 seconds__PORTS__
+#
+# 解析侧要求 __PORTS__ 独占一行，粘住就匹配不上 ——
+# 整段端口信息（包括"这个端口是谁占着的"）会被当成日志正文丢掉，
+# 端口归属这一层判定就等于没做，探活又会回到"端口在监听就算成功"。
+echo
 
 echo '__PORTS__'
 # 一次把「监听表」和「端口 → 占用进程」都拿回来。
