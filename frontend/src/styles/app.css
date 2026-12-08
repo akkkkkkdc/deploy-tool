@@ -1663,6 +1663,140 @@ mark.hit {
   flex: 0 0 auto;
 }
 
+/* ── 部署分支下拉面板 ────────────────────────────────────────────
+   分支动辄几十个，普通菜单装不下（用户 12-08 13:37 的截图：
+   菜单顶部被顶出屏幕、分支只显示了一部分）。
+   所以这一块自己管：筛选框 + 可滚动列表 + 限高。 */
+
+.branch-menu {
+  position: fixed;
+  z-index: 200;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+  animation: pop var(--fast) var(--ease);
+}
+
+/* 筛选框 */
+.branch-menu-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-3);
+}
+
+.branch-menu-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-base);
+}
+
+.branch-menu-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.branch-menu-clear {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.branch-menu-clear:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+/* 分支列表：超出就滚动 —— 几十个分支也看得完 */
+.branch-menu-list {
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px;
+}
+
+.branch-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border: none;
+  background: transparent;
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: var(--fs-base);
+  text-align: left;
+  cursor: pointer;
+}
+
+.branch-menu-item:hover,
+.branch-menu-item.picked {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.branch-menu-check {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 14px;
+  color: var(--accent);
+}
+
+/* 分支名可能很长（用户仓库里有 40 多字符的分支名）——
+   省略掉，完整名字放在 title 里，鼠标停上去能看到。 */
+.branch-menu-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branch-menu-tag {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+.branch-menu-empty {
+  padding: 10px 12px;
+  color: var(--text-3);
+  font-size: var(--fs-base);
+}
+
+.branch-menu-foot {
+  border-top: 1px solid var(--border);
+  padding: 4px;
+}
+
 /* 分支不一致 —— 变黄，跟部署前体检的阈值一个颜色。 */
 .branch-chip.warn {
   border-color: var(--warn);
@@ -2171,6 +2305,9 @@ mark.hit {
   border-radius: var(--r);
   box-shadow: var(--shadow-pop);
   animation: pop var(--fast) var(--ease);
+  /* 菜单项一多也要装得下 —— 超出就滚动，别顶出屏幕。 */
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
 }
 
 .context-item {

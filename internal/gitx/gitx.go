@@ -92,10 +92,17 @@ func Inspect(dir string) RepoInfo {
 		}
 		branches = append(branches, Branch{Name: name, Current: name == current, Remote: true})
 	}
-	// 当前分支排最前，其余按名字排 —— 界面里最先看到的就是最可能选的那个。
+	// 排序：当前分支排最前，然后**本地分支**按名字排，远程分支排在本地之后。
+	//
+	// 为什么要把远程的挪到最后：分支一多（用户的仓库几十个分支），
+	// `origin/xxx` 混在本地分支中间会把列表弄得很难扫 ——
+	// 本地分支才是平时要选的那些。
 	sort.SliceStable(branches, func(i, j int) bool {
 		if branches[i].Current != branches[j].Current {
 			return branches[i].Current
+		}
+		if branches[i].Remote != branches[j].Remote {
+			return !branches[i].Remote
 		}
 		return branches[i].Name < branches[j].Name
 	})

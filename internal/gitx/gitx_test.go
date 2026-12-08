@@ -100,6 +100,39 @@ func TestInspectListsBranches(t *testing.T) {
 	}
 }
 
+// TestInspectSortsLocalBeforeRemote 本地分支要排在远程分支前面。
+//
+// 用户的仓库有几十个分支，`origin/xxx` 混在本地分支中间很难扫 ——
+// 本地分支才是平时要选的那些。
+func TestInspectSortsLocalBeforeRemote(t *testing.T) {
+	dir, git := newRepo(t)
+	// 造一个远程引用：origin/aaa 排在本地 main 前面（按名字）。
+	cmd := exec.Command(git, "update-ref", "refs/remotes/origin/aaa", "main")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("造远程引用失败：%v\n%s", err, out)
+	}
+
+	info := Inspect(dir)
+	if !info.IsRepo {
+		t.Fatalf("应当认出这是仓库：%+v", info)
+	}
+	seenRemote := false
+	for _, b := range info.Branches {
+		if b.Remote {
+			seenRemote = true
+			continue
+		}
+		if seenRemote {
+			t.Fatalf("本地分支 %q 排到了远程分支后面：%+v", b.Name, info.Branches)
+		}
+	}
+	// 当前分支仍然排最前。
+	if len(info.Branches) > 0 && info.Branches[0].Name != "main" {
+		t.Fatalf("当前分支应当排在最前，实际 %+v", info.Branches)
+	}
+}
+
 func TestInspectNonRepo(t *testing.T) {
 	dir := t.TempDir()
 	info := Inspect(dir)

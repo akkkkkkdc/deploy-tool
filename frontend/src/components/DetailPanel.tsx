@@ -12,17 +12,15 @@ import type {
 } from '../types'
 import {
   IconBranch,
-  IconCheck,
   IconChevron,
   IconFolderOpen,
-  IconInfo,
   IconLog,
   IconPackage,
   IconRefresh,
   IconRocket,
   IconStop,
 } from './Icon'
-import ContextMenu, { type MenuItem } from './ContextMenu'
+import BranchMenu from './BranchMenu'
 
 interface Props {
   selection: Selection
@@ -358,38 +356,6 @@ function BranchPicker({ app, onBranchChanged }: { app: AppItem; onBranchChanged?
     }
   }
 
-  const items: MenuItem[] = list.map((b) => ({
-    label:
-      b.name +
-      (b.current ? '（当前分支）' : '') +
-      (b.remote ? '（远程）' : ''),
-    // 选中项左边一个对勾图标就够了 —— 再加个「✓」文字是重复的。
-    icon: effective === b.name ? <IconCheck size={13} /> : undefined,
-    onClick: () => void pick(b.name),
-  }))
-  if (items.length === 0) {
-    // 读不到分支也要有话说 —— 空菜单等于"点了没反应"。
-    items.push({
-      label: busy ? '正在读本地分支…' : info?.message || '本地读不到分支（项目目录不是 Git 仓库？）',
-      icon: <IconInfo size={13} />,
-      onClick: () => undefined,
-    })
-  }
-  if (app.branch) {
-    // 已经指定了分支 —— 得留一条"取消指定"的路，
-    // 否则一旦选过就再也回不到"跟着本地当前分支走"的状态。
-    if (items.length > 0) {
-      items.push({ label: '', divider: true, onClick: () => undefined })
-    }
-    items.push({
-      // 措辞上刻意避开「跟随当前分支」—— 用户明确说过不要这五个字。
-      // 这里说的是一个**动作**：清掉指定，改用本地当前分支。
-      label: '清除指定，改用本地当前分支',
-      icon: <IconInfo size={13} />,
-      onClick: () => void pick(''),
-    })
-  }
-
   return (
     <div className="branch-chip-row">
       <span className="branch-chip-label">部署分支</span>
@@ -424,12 +390,17 @@ function BranchPicker({ app, onBranchChanged }: { app: AppItem; onBranchChanged?
       </button>
       {err && <span className="branch-warn">{err}</span>}
       {menu && (
-        <ContextMenu
+        <BranchMenu
           x={menu.x}
           y={menu.y}
-          items={items}
-          onClose={() => setMenu(null)}
+          branches={list}
+          current={current}
+          selected={app.branch}
+          emptyMessage={busy ? '正在读本地分支…' : info?.message}
           anchorRef={chipRef}
+          onPick={(b) => void pick(b)}
+          onClear={() => void pick('')}
+          onClose={() => setMenu(null)}
         />
       )}
     </div>

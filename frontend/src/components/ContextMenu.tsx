@@ -35,6 +35,10 @@ interface Props {
 
 /** 菜单大概多宽 —— 用来判断往哪边展开不会顶出窗口。 */
 const MENU_W = 260
+/** 一行菜单大概多高。 */
+const MENU_ITEM_H = 30
+/** 菜单离窗口边缘至少留这么多。 */
+const EDGE = 8
 
 export default function ContextMenu({ x, y, items, onClose, align, anchorRef }: Props) {
   const ref = useRef<HTMLDivElement>(null)
@@ -68,13 +72,27 @@ export default function ContextMenu({ x, y, items, onClose, align, anchorRef }: 
   const rightAlign = align === 'right' || x + MENU_W > window.innerWidth
   const left = rightAlign ? undefined : x
   const right = rightAlign ? Math.max(0, window.innerWidth - x) : undefined
-  const top = Math.min(y, window.innerHeight - items.length * 30 - 16)
+
+  // 上下也要摆得下。
+  //
+  // 以前这里只有一句 `Math.min(y, innerHeight - items.length * 30 - 16)`：
+  // 菜单项一多（分支列表几十条），右边算出来是**负数**，
+  // 菜单就被顶到窗口外面去了 —— 顶部那一截直接看不见了
+  // （用户 12-08 13:37 的截图就是这个样子）。
+  //
+  // 现在：下面放不下就往上翻（用 bottom 定位，不用知道菜单多高），
+  // 实在都不够就限高 + 滚动（CSS 里 .context-menu 有 max-height）。
+  const need = items.length * MENU_ITEM_H + 16
+  const spaceBelow = window.innerHeight - y - EDGE
+  const flipUp = spaceBelow < need && y > need
+  const top = flipUp ? undefined : Math.max(EDGE, Math.min(y, window.innerHeight - EDGE - 40))
+  const bottom = flipUp ? Math.max(EDGE, window.innerHeight - y + EDGE) : undefined
 
   return (
     <div
       className="context-menu"
       ref={ref}
-      style={{ left, right, top }}
+      style={{ left, right, top, bottom }}
       onMouseDown={(e) => e.stopPropagation()}
     >
       {items.map((it, i) =>
