@@ -95,8 +95,14 @@ func needsGitDir(root string) bool {
 //
 // 清理函数返回删除失败的错误 —— Maven 的 java 子进程可能还占着那些文件，
 // 删不掉就该告诉用户，别让临时目录越积越多。
-func CopyWorkTree(projectPath string) (string, func() error, error) {
+//
+// logf 可选：给了就把过程中的提醒（复制源退化了之类）说给用户听。
+func CopyWorkTree(projectPath string, logf ...func(level, format string, a ...any)) (string, func() error, error) {
 	noop := func() error { return nil }
+	log := func(level, format string, a ...any) {}
+	if len(logf) > 0 && logf[0] != nil {
+		log = logf[0]
+	}
 	src := strings.TrimSpace(projectPath)
 	if src == "" {
 		return "", noop, fmt.Errorf("没有填本地项目路径")
@@ -113,7 +119,16 @@ func CopyWorkTree(projectPath string) (string, func() error, error) {
 	copySrc := src
 	prefix := ""
 	if root := gitx.RepoRoot(src); root != "" {
-		if p := gitx.RepoPrefix(src); p != "" {
+		p, perr := gitx.RepoPrefix(src)
+		switch {
+		case perr != nil:
+			// git 自己报错了 —— 说一声，别静悄悄地只复制项目目录：
+			// 多模块工程的父 pom 在外面，缺了它 Maven 的报错很难看懂。
+			log("warn", "算不出项目在仓库里的相对位置（%v），只复制项目目录本身；"+
+				"如果是多模块工程，父 pom 可能不在副本里", perr)
+		case p == "":
+			// 项目就是仓库根 —— 这是正常情况，不是错误。
+		default:
 			copySrc = root
 			prefix = p
 		}
@@ -148,6 +163,24 @@ func CopyWorkTree(projectPath string) (string, func() error, error) {
 //
 // skipGit 为 true 时跳过 .git 目录。
 func copyTree(src, dst string, skipGit bool) error {
+	c := &copier{skipGit: skipGit, visited: map[string]bool{}}
+	// 复制源本身也记进 visited：目录软链指回祖先时别再钻进去。
+	if real, err := filepath.EvalSymlinks(src); err == nil {
+		c.visited[real] = true
+	}
+	return c.tree(src, dst)
+}
+
+// copier 复制工作目录时的上下文。
+type copier struct {
+	// skipGit 为 true 时跳过 .git 目录。
+	skipGit bool
+	// visited 已经钻进去过的软链目标（真实路径）—— 防止目录软链互相指回来时死循环。
+	visited map[string]bool
+}
+
+// tree 递归复制一棵目录树。
+func (c *copier) tree(src, dst string) error {
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -161,7 +194,7 @@ func copyTree(src, dst string, skipGit bool) error {
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if skipGit && name == ".git" {
+			if c.skipGit && name == ".git" {
 				return fs.SkipDir
 			}
 			if workCopySkipDirs[name] {
@@ -169,38 +202,24 @@ func copyTree(src, dst string, skipGit bool) error {
 			}
 			return os.MkdirAll(filepath.Join(dst, rel), 0o755)
 		}
-		if skipGit && name == ".git" {
+		if c.skipGit && name == ".git" {
 			return nil
 		}
 		if workCopySkipDirs[name] {
 			return nil
 		}
-		return copyEntry(path, filepath.Join(dst, rel), d)	})
+		return c.entry(path, filepath.Join(dst, rel), d)
+	})
 }
 
-// copyEntry 复制一个文件。
-//
-// 符号链接不直接建链接 —— Windows 上创建链接要管理员权限，
-// 很多机器没这个权限。这里把链接指向的文件内容拷过去，编译结果一样。
-func copyEntry(src, dst string, d fs.DirEntry) error {
+// entry 复制一个文件或软链。
+func (c *copier) entry(src, dst string, d fs.DirEntry) error {
 	info, err := d.Info()
 	if err != nil {
 		return err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		target, err := os.Readlink(src)
-		if err != nil {
-			return err
-		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(src), target)
-		}
-		st, err := os.Stat(target)
-		if err != nil || !st.Mode().IsRegular() {
-			// 链接指向的东西没了或者不是普通文件 —— 跳过，别让整个复制失败。
-			return nil
-		}
-		return copyPlainFile(target, dst, st.Mode().Perm())
+		return c.symlink(src, dst)
 	}
 	if !info.Mode().IsRegular() {
 		// 设备文件、socket 之类的复制不了也没意义 —— 跳过。
@@ -209,8 +228,54 @@ func copyEntry(src, dst string, d fs.DirEntry) error {
 	return copyPlainFile(src, dst, info.Mode().Perm())
 }
 
+// symlink 处理符号链接。
+//
+// Windows 上创建链接要管理员权限，很多机器没这个权限 —— 所以不建链接，
+// 把链接指向的内容拷过去，编译结果一样。
+//
+// **指向目录的链接要把整个目录复制过去。**
+// 以前这里直接把目录链接跳过了 —— 副本里那份目录凭空消失，
+// Maven 照样打出包、照样部署，只是少了一堆配置和模板，问题极难查。
+func (c *copier) symlink(src, dst string) error {
+	target, err := os.Readlink(src)
+	if err != nil {
+		return err
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(src), target)
+	}
+	st, err := os.Stat(target)
+	if err != nil {
+		// 链接指向的东西没了 —— 跳过，别让整个复制失败。
+		return nil
+	}
+	if st.IsDir() {
+		real, rerr := filepath.EvalSymlinks(target)
+		if rerr != nil {
+			real = target
+		}
+		if c.visited[real] {
+			// 指回自己或指回祖先 —— 别再往下钻了。
+			return nil
+		}
+		c.visited[real] = true
+		return c.tree(target, dst)
+	}
+	if !st.Mode().IsRegular() {
+		return nil
+	}
+	return copyPlainFile(target, dst, st.Mode().Perm())
+}
+
 // copyPlainFile 复制一个普通文件，保留权限位（mvnw 这类脚本要可执行）。
+//
+// 不可执行的文件一律补上属主可写位：源文件是只读（0444）时，
+// 副本也会是只读，Maven 往里面写东西时会失败。
 func copyPlainFile(src, dst string, mode fs.FileMode) error {
+	perm := mode.Perm()
+	if perm&0o111 == 0 {
+		perm |= 0o200
+	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -219,7 +284,7 @@ func copyPlainFile(src, dst string, mode fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode.Perm())
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
 	if err != nil {
 		return err
 	}

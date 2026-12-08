@@ -208,20 +208,23 @@ func RepoRoot(dir string) string {
 // git 报的是长路径，用户给的可能是 8.3 短路径
 // （C:\Users\demo-u~1\... vs C:\Users\demo-user\...），两者字符串不同，
 // 硬算会得到一串 ".."，拼回去正好落回仓库自己。
-func RepoPrefix(dir string) string {
+//
+// 失败（没装 git、git 报错）时返回错误 —— 调用方要能区分
+// 「项目就在仓库根」（返回空串，不是错误）和「算不出来」（错误）。
+func RepoPrefix(dir string) (string, error) {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
-		return ""
+		return "", fmt.Errorf("目录为空")
 	}
 	git, err := exec.LookPath("git")
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("找不到 git：%w", err)
 	}
 	out, err := run(git, dir, "rev-parse", "--show-prefix")
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("git rev-parse --show-prefix 失败：%w", err)
 	}
-	return strings.Trim(strings.TrimSpace(out), "/")
+	return strings.Trim(strings.TrimSpace(out), "/"), nil
 }
 
 // CommitOf 读某个分支当前指向的提交号（短的，8 位）。

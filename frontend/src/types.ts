@@ -64,7 +64,7 @@ export interface AppItem {
   mavenModule: string
   localProjectPath: string
   /**
-   * 打包时用的分支（留空 = 就地用当前目录）。
+   * 打包时用的分支（留空 = 用当前工作目录打包）。
    *
    * 填的分支和当前分支不一样时，部署会先把该分支的已提交内容导出到临时目录
    * 再打包 —— 不切分支、不 stash、不动用户的工作目录。

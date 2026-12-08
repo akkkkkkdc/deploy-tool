@@ -316,8 +316,9 @@ func Run(ctx context.Context, opt Options) Result {
 	// 除了白占一条连接，还会在「准备上传」时莫名其妙报错。
 	// buildPath 是 Maven 实际打包的目录，也是打完 jar 后去哪儿找 jar 的地方。
 	//
-	// 默认就是用户填的本地项目路径；只有「选了别的分支」时才会变成
-	// 导出到临时目录的那个分支副本（见 resolveBuildDir）。
+	// **一律是临时副本**：不选分支/选的就是当前分支/不是仓库 → 复制当前工作目录；
+	// 选了别的分支 → 导出该分支的已提交内容。
+	// 用户自己的工作目录一点不动，也不会跟 IDE 抢同一个 target/（见 resolveBuildDir）。
 	buildPath := projectPath
 
 	if needsBuild {
@@ -530,15 +531,15 @@ func Run(ctx context.Context, opt Options) Result {
 		if app.ProbeEnabled {
 			logf("info", "  正在确认回滚后的版本是否启动（最多等 %d 秒）...", int(autoRollbackProbeBudget.Seconds()))
 			pr2 := Probe(ctx, conn, ProbeOptions{
-				Dir:         scriptDir,
-				JarName:     jarBase,
-				URL:         app.ProbeURL,
-				LogFile:     app.ProbeLog,
-				LogSnap:     snap,
-				Port:        app.ProbePort,
+				Dir:          scriptDir,
+				JarName:      jarBase,
+				URL:          app.ProbeURL,
+				LogFile:      app.ProbeLog,
+				LogSnap:      snap,
+				Port:         app.ProbePort,
 				BaselinePIDs: rbBaseline,
-				Budget:      autoRollbackProbeBudget,
-				Log:         log,
+				Budget:       autoRollbackProbeBudget,
+				Log:          log,
 			})
 			if pr2.Alive {
 				logf("ok", "  回滚后的版本已启动成功")
@@ -712,7 +713,7 @@ func Run(ctx context.Context, opt Options) Result {
 			logf("warn", "  没能记下部署前的同名进程（探活判定会放宽一些）：%v", berr)
 		} else if len(base) > 0 {
 			baseline = baselinePIDs(base)
-			logf("info", "  部署前已经有 %d 个同名进程在跑（PID %s）", len(base), portsText(baseline))
+			logf("info", "  部署前已经有 %d 个同名进程在跑（PID %s）", len(base), pidsText(baseline))
 			for _, b := range base {
 				if len(b.Ports) > 0 {
 					logf("warn", "    注意：PID %d 正在占用端口 %s —— 启动脚本必须先把它停掉，"+
@@ -768,15 +769,15 @@ func Run(ctx context.Context, opt Options) Result {
 
 	budget := probeBudget(app.ProbeTimeoutSec)
 	pr := Probe(ctx, conn, ProbeOptions{
-		Dir:         scriptDir,
-		JarName:     jarBase,
-		URL:         app.ProbeURL,
-		LogFile:     app.ProbeLog,
-		LogSnap:     logSnap,
-		Port:        app.ProbePort,
+		Dir:          scriptDir,
+		JarName:      jarBase,
+		URL:          app.ProbeURL,
+		LogFile:      app.ProbeLog,
+		LogSnap:      logSnap,
+		Port:         app.ProbePort,
 		BaselinePIDs: baseline,
-		Budget:      budget,
-		Log:         log,
+		Budget:       budget,
+		Log:          log,
 	})
 	if !pr.Alive {
 		showProbeLogs(log, pr, scriptDir)
@@ -1010,8 +1011,10 @@ func planBranchBuild(app store.App, projectPath string) branchPlan {
 	cur, err := gitx.CurrentBranch(projectPath)
 	if err != nil {
 		// 不是仓库 / 没装 git —— 选不了分支而已，不该拦人。
-		p.Warn = fmt.Sprintf("读不到分支信息（%v），改用当前目录内容打包", err)
-		p.Reason = "本次按「" + p.Target + "」分支打包。"
+		// 这时打的是**当前工作目录的副本**，不是目标分支 —— 说明里要说清楚，
+		// 否则用户会以为「我明明选了分支」。
+		p.Warn = fmt.Sprintf("读不到分支信息（%v），改用当前工作目录的副本打包", err)
+		p.Reason = "读不到分支信息，复制当前工作目录到临时副本后打包（这次**不会**按「" + p.Target + "」分支打包）。"
 		p.NeedCopy = true
 		return p
 	}
@@ -1022,6 +1025,7 @@ func planBranchBuild(app store.App, projectPath string) branchPlan {
 		return p
 	}
 	p.NeedExport = true
+	p.Reason = "把「" + p.Target + "」分支的已提交内容导出到临时目录后打包（你的工作目录一点不动）。"
 	return p
 }
 
@@ -1049,7 +1053,7 @@ func applyBranchPlan(projectPath string, plan branchPlan, logf func(level, forma
 			}
 		}, nil
 	case plan.NeedCopy:
-		dir, cleanup, err := CopyWorkTree(projectPath)
+		dir, cleanup, err := CopyWorkTree(projectPath, logf)
 		if err != nil {
 			return "", noop, err
 		}

@@ -105,8 +105,8 @@ func buildDemoTree(appDir string) error {
 		filepath.Join(appDir, "application.pid"): "12345\n",
 		filepath.Join(appDir, "deploy.txt"):        "部署记录\n",
 		// 历史 jar —— 「回滚到指定版本」弹窗要能真的列出版本来。
+		// 只放一个：产品现在只保留最新的一个历史版本（jarHistoryKeep = 1）。
 		filepath.Join(appDir, ".dt-history", "industry.jar.1700000000"): "旧版本一",
-		filepath.Join(appDir, ".dt-history", "industry.jar.1690000000"): "旧版本二",
 	}
 	for path, content := range files {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
