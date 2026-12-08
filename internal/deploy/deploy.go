@@ -539,6 +539,10 @@ func Run(ctx context.Context, opt Options) Result {
 				Port:         app.ProbePort,
 				BaselinePIDs: rbBaseline,
 				Budget:       autoRollbackProbeBudget,
+				// 回滚后的确认本来就只等 45 秒（有意压短的），
+				// 观察期也跟着压短 —— 免得回滚这一步拖成一分钟。
+				// 仍然是真观察：进程退了照样判失败。
+				SettleWindow: 15,
 				Log:          log,
 			})
 			if pr2.Alive {

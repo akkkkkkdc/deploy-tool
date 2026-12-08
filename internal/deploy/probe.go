@@ -323,12 +323,14 @@ func Probe(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) ProbeResult {
 			// 「端口在监听」不等于「应用真的起来了」。
 			//
 			// 真机案例：端口开了 23 秒，应用因为 Bean 循环依赖崩掉 ——
-			// 端口是通的，应用根本没起来。所以端口/健康检查判就绪之后
-			// 还要再稳一会儿（settle）：期间进程退出就算这次启动失败。
+			// 端口是通的，应用根本没起来。所以判就绪之后还要再稳一会儿（settle）：
+			// 期间进程退出就算这次启动失败。
 			//
-			// 日志自报「Started X in Y seconds」的已经有强证据，不用再稳。
-			if source != "log" {
-				readyPort := one.judgedPort(baseline)
+			// **所有**判定来源都要稳 —— 日志自报「Started」的那条路也不能豁免：
+			// 日志快照失败时，探活读到的内容可能混着上一轮残留的
+			// 「Started App in 57.5 seconds」，拿它当证据就是拿旧日志糊弄用户。
+			{
+				readyPort := one.settlePort(baseline)
 				watchPID := one.ownerOf(readyPort)
 				if watchPID <= 0 {
 					watchPID = one.freshPID(baseline)
@@ -771,16 +773,14 @@ type probeOnceResult struct {
 //
 // 为什么需要它：端口开始监听**不等于**应用起来了。
 //
-// 真机案例（2026-12-08 15:46，双弟 / shuangdi-v8-dev）：
-// 新实例 15:46:27.372 绑上 9500 端口，15:46:50.602 因为 Bean 循环依赖崩掉 ——
+// 真机案例（2026-12-08 15:46，一次跨分支部署）：
+// 新实例 15:46:27.372 绑上服务端口，15:46:50.602 因为 Bean 循环依赖崩掉 ——
 // 端口开了 23 秒，应用根本没起来。探活看到「端口在监听」就报了成功，
 // 而用户看到的正是「提示成功，其实项目根本没起来」。
 //
 // 观察期内：
 //   - 进程退出 / 日志出现致命失败 → 这次启动失败；
 //   - 应用自己报「Started X in Y seconds」→ 强证据，立刻收工（Spring Boot 常用）。
-//
-// 观察期只对「端口 / 健康检查」判就绪生效；日志自报启动完成的本来就有强证据。
 const probeSettleWindow = 30 * time.Second
 
 // probeSettleInterval 观察期里多久复查一次。
@@ -845,6 +845,28 @@ func (r probeOnceResult) ownerOf(port int) int {
 		}
 	}
 	return 0
+}
+
+// settlePort 观察期要盯的那个端口。
+//
+// 优先用「占用者是本次启动的进程」的那个端口 —— 那正是判定就绪时用的端口。
+// 认不出占用者时（应用不是 java 进程、远端没权限看别人的占口）退一步：
+// 先用健康检查打的那个端口，再用任何一个在监听的候选端口。
+//
+// 不退这一步的后果：非 java 应用靠健康检查判就绪时没人知道端口号，
+// 观察期会以为「端口不通 + 扫不到 java 进程」= 应用死了 —— 白白误判失败。
+func (r probeOnceResult) settlePort(baseline map[int]bool) int {
+	if p := r.judgedPort(baseline); p > 0 {
+		return p
+	}
+	if r.httpPort > 0 {
+		for _, p := range r.ports {
+			if p.Port == r.httpPort && p.Listening {
+				return p.Port
+			}
+		}
+	}
+	return r.listeningPort()
 }
 
 // listeningPortOf 在监听的端口。

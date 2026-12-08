@@ -5,8 +5,8 @@
 //   - 界面核对时起一台真的能连的假服务器，让「远端日志」弹窗显示真实内容。
 //
 // 它只做两件事：
-//   1. SFTP 子系统：把远端路径映射到本地目录（Windows 上写成 "/C:/Users/..."）。
-//   2. exec：只认 `kill -0 <pid>` 这条命令（工具用它判进程死活）。
+//  1. SFTP 子系统：把远端路径映射到本地目录（Windows 上写成 "/C:/Users/..."）。
+//  2. exec：只认 `kill -0 <pid>` 这条命令（工具用它判进程死活）。
 //
 // 绝不能拿去连真实的服务器 —— 它不做任何鉴权之外的安全检查，
 // 存在的意义就是给测试用。
@@ -194,6 +194,33 @@ func (s *Server) exec(cmd string) string {
 	s.mu.Lock()
 	s.execLog = append(s.execLog, cmd)
 	s.mu.Unlock()
+
+	// 基线脚本（部署前扫同名进程）：输出 __BASE__ + 每行「进程号 端口...」。
+	//
+	// 口径必须跟探活脚本一致 —— 假服务器要装作「部署前就已经有一个同名应用
+	// 进程占着 9500」，探活才会正确判成「端口被部署前就存在的旧进程占着」，
+	// 而不是「端口在监听就算成功」。
+	//
+	// 不这么装的话，自动回滚那两条端到端用例会反过来失败：
+	// 探活以为端口是新进程占的 → 判就绪 → 部署成功 → 用例的预期正好相反。
+	if strings.Contains(cmd, "__BASE__") {
+		if s.alivePID > 0 {
+			return fmt.Sprintf("__BASE__\n%d 9500\n", s.alivePID)
+		}
+		return "__BASE__\n"
+	}
+
+	// 探活脚本：格式跟真机一致（__PID__ / __PIDS__ / __PORTS__ / __HTTP__）。
+	//
+	// 假服务器不会真的跑 shell，所以按「那个活着的 pid」拼一份输出 ——
+	// 这样「探活 → 判定 → 稳定观察期」这条链在测试里也能真跑。
+	if strings.Contains(cmd, "__PIDS__") {
+		if s.alivePID > 0 {
+			return fmt.Sprintf("__PID__\n%d\n__PIDS__\n%d\n__PORTS__\n9500:1:000:%d\n__HTTP__\n-",
+				s.alivePID, s.alivePID, s.alivePID)
+		}
+		return "__PID__\n\n__PIDS__\n\n__PORTS__\n__HTTP__\n-"
+	}
 
 	// 进程扫描：假装扫到了那个活着的 pid。
 	if strings.Contains(cmd, livenessMarker) {
