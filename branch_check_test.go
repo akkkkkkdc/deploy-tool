@@ -121,6 +121,24 @@ func TestBranchCheckNoBranchNotARepo(t *testing.T) {
 	}
 }
 
+// TestBranchCheckEmptyPath 项目路径没填 —— 不能去进程 CWD 里找分支。
+//
+// gitx.CurrentBranch 对空目录直接报错，就是为了这个：
+// 空路径时 git 会在当前工作目录跑，报出来的是**工具自己的目录**，
+// 那不是用户的仓库，分支名是错的。
+func TestBranchCheckEmptyPath(t *testing.T) {
+	ch := branchCheckFor("", "")
+	if ch.Differs {
+		t.Fatalf("空路径时不该弹确认：%+v", ch)
+	}
+	if ch.Current != "" {
+		t.Fatalf("空路径时 Current 应当是空串（不能读进程 CWD 的分支）：%+v", ch)
+	}
+	if ch.Message == "" {
+		t.Fatal("应当说清楚为什么读不到分支")
+	}
+}
+
 // TestBranchCheckNotARepo 不是 git 仓库 —— 不拦人，照常部署。
 func TestBranchCheckNotARepo(t *testing.T) {
 	dir := t.TempDir()
