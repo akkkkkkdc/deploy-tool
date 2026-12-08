@@ -341,7 +341,12 @@ func Run(ctx context.Context, opt Options) Result {
 				"你在本地还没提交的改动不会进到包里", plan.Target)
 		} else if plan.NeedCopy {
 			progress(6, PhaseBranch)
-			logf("info", "[%d/%d] 复制工作目录到临时副本（不碰你的工作目录）…", next(), totalSteps)
+			// 读分支时的毛病（不是仓库 / 没装 git）要说一声 ——
+			// 用户会好奇"我明明选了分支，怎么没用上"。
+			if plan.Warn != "" {
+				logf("warn", "  %s", plan.Warn)
+			}
+			logf("info", "[%d/%d] %s", next(), totalSteps, plan.Reason)
 			t0 := time.Now()
 			bp, cleanup, err := applyBranchPlan(projectPath, plan, logf)
 			if err != nil {
