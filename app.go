@@ -293,6 +293,63 @@ func branchCheckFor(projectPath, selected string) BranchCheck {
 	return ch
 }
 
+// SetAppBranch 改某个应用打包时用的分支。
+//
+// 界面上就是详情页标题下面那个分支徽标 —— 点开选一个分支就存进去，
+// 不用去「编辑应用」弹窗里翻（用户 12-08 11:57 提的）。
+//
+// branch 传空串 = 跟随本地当前分支。
+//
+// **分支名必须是本地仓库里真实存在的分支** ——
+// 既防手滑打错名字，也防路径穿越（分支名会被拼进 git 命令）。
+func (a *App) SetAppBranch(appID int, branch string) error {
+	st, err := a.requireStore()
+	if err != nil {
+		return err
+	}
+	ap, err := st.GetApp(appID)
+	if err != nil {
+		return err
+	}
+	b := strings.TrimSpace(branch)
+	if err := validateBranchName(ap.LocalProjectPath, b); err != nil {
+		return err
+	}
+	// 空串 = 跟随本地当前分支（老行为：直接用当前工作目录打包）。
+	return st.SetAppBranch(appID, b)
+}
+
+// validateBranchName 校对这个分支名能不能用 —— 不碰数据库，单独拎出来方便单测。
+//
+// 空串合法（= 跟随本地当前分支）。
+//
+// 非空时必须**真的存在于本地仓库里**：
+//   - 防手滑打错名字（打错分支上线是很疼的事）；
+//   - 防路径穿越（分支名会被拼进 git 命令）；
+//   - 远程分支（origin/main 这种形式）也在列表里，允许选 ——
+//     它是 git archive 能导出的合法 ref。
+func validateBranchName(projectPath, branch string) error {
+	b := strings.TrimSpace(branch)
+	if b == "" {
+		return nil
+	}
+	// 分支名里带反斜杠（Windows 路径分隔符）肯定不对；
+	// 斜杠是允许的 —— 远程分支就是 origin/main 这种形式。
+	if strings.Contains(b, "\\") || strings.Contains(b, "..") {
+		return fmt.Errorf("分支名不合法：%s", b)
+	}
+	info := gitx.Inspect(projectPath)
+	if !info.IsRepo {
+		return fmt.Errorf("选不了分支：%s", info.Message)
+	}
+	for _, br := range info.Branches {
+		if br.Name == b {
+			return nil
+		}
+	}
+	return fmt.Errorf("本地没有「%s」这个分支", b)
+}
+
 // SetAppProbe 开关某个应用的启动探活。
 //
 // 控制台右上角有个探活开关，点一下就切这个 —— 不用去应用配置里翻。

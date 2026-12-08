@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
 
 export interface MenuItem {
   label: string
@@ -21,12 +21,22 @@ interface Props {
    *         不然贴着窗口右边缘会被挤窄、字都折行。
    */
   align?: 'left' | 'right'
+  /**
+   * 触发这个菜单的按钮 —— 点它时菜单**不要**自己关掉。
+   *
+   * 菜单是「点外面就关」的：这里在 window 上挂了 mousedown 监听，
+   * 而按钮自己的 onClick 在 mousedown **之后**才跑。
+   * 于是「菜单开着的时候再点一下按钮」会先被关掉、紧接着又被重新打开，
+   * 看起来就是「点了没反应」（用户 12-08 11:57 的原话）。
+   * 把按钮传进来，点它就不关 —— onClick 自己负责开关。
+   */
+  anchorRef?: RefObject<HTMLElement | null>
 }
 
 /** 菜单大概多宽 —— 用来判断往哪边展开不会顶出窗口。 */
 const MENU_W = 260
 
-export default function ContextMenu({ x, y, items, onClose, align }: Props) {
+export default function ContextMenu({ x, y, items, onClose, align, anchorRef }: Props) {
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -34,15 +44,21 @@ export default function ContextMenu({ x, y, items, onClose, align }: Props) {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }
-    window.addEventListener('mousedown', close)
+    const onDown = (e: MouseEvent) => {
+      // 点在触发按钮上 —— 交给按钮自己处理（开关），这里别抢着关。
+      const a = anchorRef?.current
+      if (a && e.target instanceof Node && a.contains(e.target)) return
+      onClose()
+    }
+    window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey)
     window.addEventListener('resize', close)
     return () => {
-      window.removeEventListener('mousedown', close)
+      window.removeEventListener('mousedown', onDown)
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('resize', close)
     }
-  }, [onClose])
+  }, [onClose, anchorRef])
 
   // 贴边时向内翻转，避免菜单被窗口裁掉。
   //

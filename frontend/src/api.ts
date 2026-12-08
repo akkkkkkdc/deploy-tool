@@ -81,6 +81,14 @@ export const API = {
   deployBranchCheck: (appId: number) =>
     backend().DeployBranchCheck(appId) as Promise<BranchCheck>,
 
+  /**
+   * 改这个应用打包时用的分支（详情页的分支徽标用）。
+   *
+   * 传空串 = 跟随本地当前分支。
+   */
+  setAppBranch: (appId: number, branch: string) =>
+    backend().SetAppBranch(appId, branch) as Promise<void>,
+
   listGroups: () => backend().ListGroups() as Promise<Group[]>,
   createGroup: (name: string) => backend().CreateGroup(name) as Promise<number>,
   renameGroup: (oldName: string, newName: string) =>

@@ -126,3 +126,80 @@ func TestConfigRoundTripKeepsBranch(t *testing.T) {
 		t.Fatalf("导入后分支应当还在，实际 %q", apps[0].Branch)
 	}
 }
+
+// TestSetAppBranch 单独改部署分支：只翻 branch，其它字段一个字都不能动。
+//
+// 这是详情页那个分支徽标背后真正的写库动作 ——
+// 走单独接口而不是让前端拿整个应用对象回存，
+// 是为了不把这个应用其它配置一起覆盖掉
+// （别处刚改过的探活开关、端口号什么的就这么丢了）。
+func TestSetAppBranch(t *testing.T) {
+	st, aid := newTestStore(t)
+
+	before, err := st.GetApp(aid)
+	if err != nil {
+		t.Fatalf("读取应用失败: %v", err)
+	}
+	if before.Branch != "" {
+		t.Fatalf("新建应用的分支应当是空串，实际 %q", before.Branch)
+	}
+
+	if err := st.SetAppBranch(aid, "feature"); err != nil {
+		t.Fatalf("改分支失败: %v", err)
+	}
+	after, err := st.GetApp(aid)
+	if err != nil {
+		t.Fatalf("读取应用失败: %v", err)
+	}
+	if after.Branch != "feature" {
+		t.Fatalf("分支应当是 feature，实际 %q", after.Branch)
+	}
+
+	// 其它配置必须原封不动。
+	if after.Name != before.Name ||
+		after.JarName != before.JarName ||
+		after.ShName != before.ShName ||
+		after.ShPath != before.ShPath ||
+		after.MavenModule != before.MavenModule ||
+		after.LocalProjectPath != before.LocalProjectPath ||
+		after.ScriptArgs != before.ScriptArgs ||
+		after.ServerPath != before.ServerPath ||
+		after.ProbeURL != before.ProbeURL ||
+		after.ProbeLog != before.ProbeLog ||
+		after.ServerID != before.ServerID ||
+		after.ProbeEnabled != before.ProbeEnabled {
+		t.Fatalf("改分支时改动了其它字段:\nbefore=%+v\nafter =%+v", before, after)
+	}
+
+	// 空串 = 跟随本地当前分支 —— 合法，得能改回去。
+	if err := st.SetAppBranch(aid, ""); err != nil {
+		t.Fatalf("清空分支失败: %v", err)
+	}
+	again, err := st.GetApp(aid)
+	if err != nil {
+		t.Fatalf("读取应用失败: %v", err)
+	}
+	if again.Branch != "" {
+		t.Fatalf("分支应当被清空，实际 %q", again.Branch)
+	}
+
+	// 首尾空白不能进库 —— 否则界面上会显示成 " feature "。
+	if err := st.SetAppBranch(aid, "  feature  "); err != nil {
+		t.Fatalf("改分支失败: %v", err)
+	}
+	trimmed, err := st.GetApp(aid)
+	if err != nil {
+		t.Fatalf("读取应用失败: %v", err)
+	}
+	if trimmed.Branch != "feature" {
+		t.Fatalf("分支名应当去掉首尾空白，实际 %q", trimmed.Branch)
+	}
+}
+
+// TestSetAppBranchUnknownApp 不存在的应用要报错，不能静默成功。
+func TestSetAppBranchUnknownApp(t *testing.T) {
+	st, _ := newTestStore(t)
+	if err := st.SetAppBranch(999999, "feature"); err == nil {
+		t.Fatal("给不存在的应用改分支应当报错")
+	}
+}

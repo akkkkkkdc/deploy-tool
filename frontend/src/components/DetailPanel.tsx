@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { API, errText } from '../api'
 import type {
   AppItem,
-  BranchCheck,
+  BranchInfo,
   PortCheck,
   RemoteFacts,
   RemoteProcessStatus,
@@ -12,14 +12,17 @@ import type {
 } from '../types'
 import {
   IconBranch,
+  IconCheck,
   IconChevron,
   IconFolderOpen,
+  IconInfo,
   IconLog,
   IconPackage,
   IconRefresh,
   IconRocket,
   IconStop,
 } from './Icon'
+import ContextMenu, { type MenuItem } from './ContextMenu'
 
 interface Props {
   selection: Selection
@@ -32,6 +35,8 @@ interface Props {
   onDeployMenu?: (app: AppItem, x: number, y: number) => void
   /** 取消正在进行的部署。 */
   onCancel?: () => void
+  /** 改了部署分支 —— 父组件要把列表里那个应用同步过来。 */
+  onBranchChanged?: (appId: number, branch: string) => void
   onReveal: (path: string) => void
   onSelect: (s: Selection) => void
   /** 打开远端日志浏览器。 */
@@ -269,71 +274,164 @@ function FactsRow({ app }: { app: AppItem }) {
 }
 
 /**
- * 「部署分支」指示器 —— 放在标题正下方，**永远一眼可见**。
+ * 「部署分支」选择器 —— 标题正下方，永远一眼可见。
  *
- * 之前这一行在「本地构建」区，位于详情面板的下半截：
- * 窗口矮一点、或者底部的部署日志面板高一点，就被挡在下面了，
- * 用户根本看不见自己配的是哪个分支（用户 12-08 09:42 反馈：
- * 「你说有我怎么看不到」）。
- * 现在挪到标题下面 —— 不用滚，也不会被日志面板吃掉。
+ * 三次返工才做对（用户 12-08 09:42 / 10:10 / 11:57）：
+ *   1. 第一版放在「本地构建」区 —— 位置在下半截，被日志面板挡住看不见；
+ *   2. 第二版做成只读徽标，点开只能查 —— 用户要的是**能选分支**；
+ *   3. 第三版还要**默认就显示当前分支名**，不显示「跟随当前分支」这种
+ *      要点开才知道的写法。
  *
- * 点一下查本地当前在哪个分支上；不一致时变黄并写清楚。
+ * 现在长这样：
+ *   部署分支  [⎇ shuangdi-v8-dev ▾]
+ * 点开 → 本地分支列表，选一个就存进去（不用去「编辑应用」弹窗里翻）。
+ *
+ * 显示规则：
+ *   - 应用配了分支 → 显示配的那个；
+ *   - 没配 → 显示**本地当前分支**（跟随当前分支，生效的就是它）。
  */
-function BranchChip({ app }: { app: AppItem }) {
-  const [st, setSt] = useState<BranchCheck | null>(null)
+function BranchPicker({ app, onBranchChanged }: { app: AppItem; onBranchChanged?: (appId: number, branch: string) => void }) {
+  const [info, setInfo] = useState<BranchInfo | null>(null)
   const [busy, setBusy] = useState(false)
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [err, setErr] = useState('')
+  const chipRef = useRef<HTMLButtonElement | null>(null)
 
-  const check = async () => {
+  // 换应用 / 换本地路径就重读一次分支列表。
+  useEffect(() => {
+    const p = (app.localProjectPath ?? '').trim()
+    if (!p) {
+      setInfo(null)
+      return
+    }
+    let cancelled = false
     setBusy(true)
-    setErr('')
+    API.listBranches(p)
+      .then((i) => {
+        if (!cancelled) setInfo(i)
+      })
+      .catch(() => {
+        if (!cancelled) setInfo(null)
+      })
+      .finally(() => {
+        if (!cancelled) setBusy(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [app.id, app.localProjectPath])
+
+  // reload 重读一次本地分支。
+  //
+  // 打开菜单的时候一定要重读一遍：用户可能刚在 IDE 里切了分支，
+  // 界面上还挂着上一次读到的「当前分支」—— 选错分支上线是很疼的事。
+  const reload = async () => {
+    const p = (app.localProjectPath ?? '').trim()
+    if (!p) {
+      setInfo(null)
+      return
+    }
+    setBusy(true)
     try {
-      setSt(await API.deployBranchCheck(app.id))
-    } catch (e) {
-      setErr(errText(e))
-      setSt(null)
+      setInfo(await API.listBranches(p))
+    } catch {
+      setInfo(null)
     } finally {
       setBusy(false)
     }
   }
 
-  const differs = !!st?.differs
+  const list = info?.branches ?? []
+  const current = info?.current ?? ''
+  // 没配分支时，生效的就是本地当前分支 —— 直接显示它，别写「跟随当前分支」。
+  const effective = app.branch || current || ''
+  // 配的分支和本地当前不是一个 —— 变黄，部署前会再问一遍。
+  const differs = !!app.branch && !!current && app.branch !== current
 
-  // 点开之后**一定要有话说**。
-  //
-  // 以前只有"不一致"才显示文字 —— 于是：
-  //   - 没配分支（跟随当前分支）：永远不一致不了 → 点了没反应；
-  //   - 配了分支且一致：同样没反应。
-  // 用户 12-08 10:10 反馈的就是这个。
-  // 现在四种情况都有明确的一句话。
-  let hint = ''
-  if (st) {
-    if (st.current && app.branch && st.differs) {
-      hint = `本地当前是 ${st.current}，和部署分支不一致 —— 部署时会先问一遍`
-    } else if (st.current && app.branch) {
-      hint = `本地当前就是 ${st.current}，一致`
-    } else if (st.current) {
-      hint = `本地当前是 ${st.current} —— 没指定部署分支，就用这个分支打包`
-    } else {
-      hint = '读不到本地当前分支（项目目录不是 git 仓库，或者没装 git）'
+  const pick = async (branch: string) => {
+    setErr('')
+    try {
+      await API.setAppBranch(app.id, branch)
+      onBranchChanged?.(app.id, branch)
+    } catch (e) {
+      setErr(errText(e))
     }
+  }
+
+  const items: MenuItem[] = list.map((b) => ({
+    label:
+      b.name +
+      (b.current ? '（当前分支）' : '') +
+      (b.remote ? '（远程）' : ''),
+    // 选中项左边一个对勾图标就够了 —— 再加个「✓」文字是重复的。
+    icon: effective === b.name ? <IconCheck size={13} /> : undefined,
+    onClick: () => void pick(b.name),
+  }))
+  if (items.length === 0) {
+    // 读不到分支也要有话说 —— 空菜单等于"点了没反应"。
+    items.push({
+      label: busy ? '正在读本地分支…' : info?.message || '本地读不到分支（项目目录不是 Git 仓库？）',
+      icon: <IconInfo size={13} />,
+      onClick: () => undefined,
+    })
+  }
+  if (app.branch) {
+    // 已经指定了分支 —— 得留一条"取消指定"的路，
+    // 否则一旦选过就再也回不到"跟着本地当前分支走"的状态。
+    if (items.length > 0) {
+      items.push({ label: '', divider: true, onClick: () => undefined })
+    }
+    items.push({
+      // 措辞上刻意避开「跟随当前分支」—— 用户明确说过不要这五个字。
+      // 这里说的是一个**动作**：清掉指定，改用本地当前分支。
+      label: '清除指定，改用本地当前分支',
+      icon: <IconInfo size={13} />,
+      onClick: () => void pick(''),
+    })
   }
 
   return (
     <div className="branch-chip-row">
       <span className="branch-chip-label">部署分支</span>
       <button
+        ref={chipRef}
         className={'branch-chip' + (differs ? ' warn' : '')}
-        onClick={() => void check()}
-        disabled={busy}
-        title="点一下看本地当前在哪个分支上"
-        aria-label="查询本地当前分支"
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect()
+          const open = menu === null
+          // 已经开着就收起来 —— 再点一下同一个按钮，得是"关掉"，
+          // 不能是"关了又开"（那看起来就跟点了没反应一样）。
+          setMenu(open ? { x: r.left, y: r.bottom + 4 } : null)
+          // 打开的时候重读一次分支列表：用户可能刚在 IDE 里切了分支，
+          // 界面还挂着上一次读到的「当前分支」就选，容易选错。
+          if (open) void reload()
+        }}
+        title={
+          differs
+            ? `本地当前在「${current}」分支上，和这里选的不一样 —— 部署时会先问一遍`
+            : '点一下选择打包时用的分支'
+        }
+        // 故意**不写** aria-haspopup="menu"：
+        // 带了这个属性，WebView2 会把这个按钮当成「弹出按钮」暴露给 UIA ——
+        // 只给 ExpandCollapse，不再给 InvokePattern，
+        // 屏幕阅读器和自动化按不动它（真机核对时就是这么抓到的）。
+        // 旁边的部署下拉按钮也是同样写法，保持一致。
+        aria-label="选择部署分支"
       >
         <IconBranch size={12} />
-        {app.branch || '跟随当前分支'}
+        {effective || '未指定'}
+        <IconChevron size={11} className="chev" />
       </button>
-      {hint && <span className={differs ? 'branch-warn' : 'muted'}>{hint}</span>}
-      {err && <span className="muted">查不到：{err}</span>}
+      {err && <span className="branch-warn">{err}</span>}
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          items={items}
+          onClose={() => setMenu(null)}
+          anchorRef={chipRef}
+        />
+      )}
     </div>
   )
 }
@@ -503,7 +601,7 @@ export default function DetailPanel(p: Props) {
           <h1>{a.name}</h1>
           <div className="sub">{a.jarName}</div>
           {/* 部署分支放标题正下方 —— 放「本地构建」区会被日志面板挡住看不见。 */}
-          <BranchChip app={a} />
+          <BranchPicker app={a} onBranchChanged={p.onBranchChanged} />
         </div>
         <div className="detail-actions">
           <button

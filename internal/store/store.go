@@ -796,6 +796,23 @@ func (s *Store) SaveApp(a App) (int, error) {
 	return int(id), nil
 }
 
+// SetAppBranch 单独改某个应用打包时用的分支。
+//
+// 跟 SetAppProbe 一个道理：单独开一个接口，而不是让前端拿整个应用对象回存
+// —— 后者会把这个应用其它字段一起覆盖掉，别处刚改过的配置就丢了。
+//
+// branch 传空串 = 跟随本地当前分支（老行为：直接用当前工作目录打包）。
+func (s *Store) SetAppBranch(appID int, branch string) error {
+	res, err := s.db.Exec(`UPDATE apps SET branch=? WHERE id=?`, strings.TrimSpace(branch), appID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("应用不存在：%d", appID)
+	}
+	return nil
+}
+
 // SetAppProbe 单独开关某个应用的启动探活。
 //
 // 单独开一个接口，而不是让前端拿整个应用对象回存 —— 后者会把这个应用

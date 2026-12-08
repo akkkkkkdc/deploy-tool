@@ -1033,6 +1033,15 @@ export default function App() {
               setMenu({ x, y, items: deployModeItems(app), align: 'right' })
             }
             onCancel={cancelDeploy}
+            onBranchChanged={(appId, branch) => {
+              // 详情页的分支徽标改完，把列表里那个应用同步过来 ——
+              // 不整表重载（重载会把用户正在看的东西闪一下）。
+              setApps((v) => v.map((x) => (x.id === appId ? { ...x, branch } : x)))
+              notify(
+                branch ? `部署分支已改为「${branch}」` : '已清除分支指定，之后跟着本地当前分支走',
+                'ok'
+              )
+            }}
             onReveal={(p) =>
               API.revealPath(p)
                 .then(() => notify(`已在文件资源管理器中打开：${p}`, 'ok'))
