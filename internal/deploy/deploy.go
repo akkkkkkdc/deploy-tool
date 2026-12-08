@@ -81,7 +81,14 @@ const (
 const jarHistoryDir = ".dt-history"
 
 // jarHistoryKeep 远端最多保留多少个历史 jar。
-const jarHistoryKeep = 5
+//
+// **只留 1 个**（用户 12-08 定的）：每次覆盖 jar 之前备份一份，更老的备份直接删掉。
+//
+// 理由：一份 jar 几十上百兆，留 5 份就是几百兆 —— 而且真要回滚，
+// 绝大多数情况回退一版就够了（覆盖之前那一版），再往前退很少用得上。
+// 保留 1 个时，「回滚到上一版」照样能用；回滚之后没有更早的版本，
+// 界面会明说「已经是最早的一版了」。
+const jarHistoryKeep = 1
 
 // autoRollbackProbeBudget 自动回滚之后，确认旧版本有没有起来的等待预算。
 //

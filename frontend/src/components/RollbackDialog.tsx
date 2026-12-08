@@ -72,7 +72,7 @@ export default function RollbackDialog({ app, onClose, onPick }: Props) {
           <div className="notice notice-info" style={{ marginBottom: 10 }}>
             <span>
               选中的版本会被换回远端部署目录，然后重新启动应用。
-              历史版本不会被删除 —— 回滚之后还能再往前退。
+              远端只保留最新的一个历史版本 —— 下次部署时更老的会被删掉。
             </span>
           </div>
           <table className="table">
