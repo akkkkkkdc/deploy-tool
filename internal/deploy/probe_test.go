@@ -117,11 +117,11 @@ func TestParseProbeOutput(t *testing.T) {
 	out := "__PID__\n" +
 		"4242\n" +
 		"__LOGS__\n" +
-		"__DT_FILE__ /home/wy/logs/app.log\n" +
+		"__DT_FILE__ /opt/demo/logs/app.log\n" +
 		"__DT_BODY__\n" +
 		"line1\n" +
 		"line2\n" +
-		"__DT_FILE__ /home/wy/logs/bak/old.log\n" +
+		"__DT_FILE__ /opt/demo/logs/bak/old.log\n" +
 		"__DT_BODY__\n" +
 		"line3\n" +
 		"__PORTS__\n" +
@@ -148,19 +148,19 @@ func TestParseProbeOutput(t *testing.T) {
 	if len(r.logs) != 2 {
 		t.Fatalf("日志段应当解析出 2 个文件，实际 %d", len(r.logs))
 	}
-	if r.logs[0].File != "/home/wy/logs/app.log" {
+	if r.logs[0].File != "/opt/demo/logs/app.log" {
 		t.Fatalf("第一个日志文件解析错误: %q", r.logs[0].File)
 	}
 	if len(r.logs[0].Lines) != 2 || r.logs[0].Lines[0] != "line1" {
 		t.Fatalf("第一个日志文件内容解析错误: %+v", r.logs[0].Lines)
 	}
-	if r.logs[1].File != "/home/wy/logs/bak/old.log" {
+	if r.logs[1].File != "/opt/demo/logs/bak/old.log" {
 		t.Fatalf("第二个日志文件解析错误: %q", r.logs[1].File)
 	}
 	if len(r.logs[1].Lines) != 1 || r.logs[1].Lines[0] != "line3" {
 		t.Fatalf("第二个日志文件内容解析错误: %+v", r.logs[1].Lines)
 	}
-	if r.logFile != "/home/wy/logs/app.log" {
+	if r.logFile != "/opt/demo/logs/app.log" {
 		t.Fatalf("日志文件段解析错误: %q", r.logFile)
 	}
 	if len(r.logTail) != 3 {
@@ -213,12 +213,12 @@ func TestFindFailureHint(t *testing.T) {
 // TestProbeCommand 检查生成的 shell 命令包含必要的部分。
 func TestProbeCommand(t *testing.T) {
 	cmd := probeCommand(ProbeOptions{
-		Dir:     "/home/wy/testA",
+		Dir:     "/opt/demo/app-a",
 		JarName: "industry-0.0.1-SNAPSHOT.jar",
 		URL:     "http://127.0.0.1:8080/actuator/health",
 	})
 	for _, want := range []string{
-		"cd '/home/wy/testA'",
+		"cd '/opt/demo/app-a'",
 		"__PID__",
 		"__PORTS__",
 		"__HTTP__",
@@ -248,7 +248,7 @@ func TestProbeCommand(t *testing.T) {
 // 注意：命令里仍然会有 curl —— 它是给每个候选端口做响应探测用的，
 // 跟「健康检查 URL」是两回事。
 func TestProbeCommandNoURL(t *testing.T) {
-	cmd := probeCommand(ProbeOptions{Dir: "/home/wy/testA", JarName: "a.jar"})
+	cmd := probeCommand(ProbeOptions{Dir: "/opt/demo/app-a", JarName: "a.jar"})
 	if strings.Contains(cmd, "actuator/health") {
 		t.Fatalf("没配健康检查 URL 时不该出现那个地址：\n%s", cmd)
 	}
@@ -264,7 +264,7 @@ func TestProbeCommandNoURL(t *testing.T) {
 // TestProbeCommandLogFileAbsolute 配了绝对路径的日志文件时，它也要进候选列表。
 func TestProbeCommandLogFileAbsolute(t *testing.T) {
 	cmd := probeCommand(ProbeOptions{
-		Dir:     "/home/wy/testA",
+		Dir:     "/opt/demo/app-a",
 		JarName: "a.jar",
 		LogFile: "/var/log/app/startup.log",
 	})
@@ -280,11 +280,11 @@ func TestProbeCommandLogFileAbsolute(t *testing.T) {
 // TestProbeCommandLogFileRelative 相对路径要拼到远端部署目录下。
 func TestProbeCommandLogFileRelative(t *testing.T) {
 	cmd := probeCommand(ProbeOptions{
-		Dir:     "/home/wy/testA",
+		Dir:     "/opt/demo/app-a",
 		JarName: "a.jar",
 		LogFile: "nohup.out",
 	})
-	if !strings.Contains(cmd, "/home/wy/testA/nohup.out") {
+	if !strings.Contains(cmd, "/opt/demo/app-a/nohup.out") {
 		t.Fatalf("相对路径应当拼到远端目录下：\n%s", cmd)
 	}
 }
@@ -292,7 +292,7 @@ func TestProbeCommandLogFileRelative(t *testing.T) {
 // TestProbeCommandUserPort 用户填了服务端口时要用它。
 func TestProbeCommandUserPort(t *testing.T) {
 	cmd := probeCommand(ProbeOptions{
-		Dir:     "/home/wy/testA",
+		Dir:     "/opt/demo/app-a",
 		JarName: "a.jar",
 		Port:    8099,
 	})
@@ -309,11 +309,11 @@ func TestParseProbeOutputRealScript(t *testing.T) {
 	out := `__PID__
 
 __LOGS__
-__DT_FILE__ /home/wy/app/logs/app.log
+__DT_FILE__ /opt/demo/app/logs/app.log
 __DT_BODY__
 2026-12-03 10:10:00 ERROR [main] o.s.b.SpringApplication  : APPLICATION FAILED TO START
 Caused by: java.lang.IllegalStateException: bean init failed
-__DT_FILE__ /home/wy/app/logs/new.log
+__DT_FILE__ /opt/demo/app/logs/new.log
 __DT_BODY__
 2026-12-03 10:00:07 ERROR ... brand new file content
 __PORTS__
@@ -325,7 +325,7 @@ __HTTP__
 	if len(r.logs) != 2 {
 		t.Fatalf("应当解析出 2 个日志文件，实际 %d", len(r.logs))
 	}
-	if r.logs[0].File != "/home/wy/app/logs/app.log" {
+	if r.logs[0].File != "/opt/demo/app/logs/app.log" {
 		t.Fatalf("第一个日志文件不对: %q", r.logs[0].File)
 	}
 	if len(r.logs[0].Lines) != 2 {
@@ -348,21 +348,21 @@ __HTTP__
 // 这样只读本次启动新写出来的内容，不会被上一轮的旧日志骗了。
 func TestProbeCommandLogOffset(t *testing.T) {
 	cmd := probeCommand(ProbeOptions{
-		Dir:     "/home/wy/testA",
+		Dir:     "/opt/demo/app-a",
 		JarName: "a.jar",
 		LogSnap: LogSnapshot{
-			Files:     map[string]int64{"/home/wy/testA/logs/app.log": 4096},
+			Files:     map[string]int64{"/opt/demo/app-a/logs/app.log": 4096},
 			StartUnix: 1765000000,
 		},
 	})
-	if !strings.Contains(cmd, "/home/wy/testA/logs/app.log|4096") {
+	if !strings.Contains(cmd, "/opt/demo/app-a/logs/app.log|4096") {
 		t.Fatalf("日志快照（路径|大小）应当写进命令：\n%s", cmd)
 	}
 	if !strings.Contains(cmd, "1765000000") {
 		t.Fatalf("快照时刻应当写进命令：\n%s", cmd)
 	}
 	// 没快照时也不能把变量写坏。
-	cmd2 := probeCommand(ProbeOptions{Dir: "/home/wy/testA", JarName: "a.jar"})
+	cmd2 := probeCommand(ProbeOptions{Dir: "/opt/demo/app-a", JarName: "a.jar"})
 	if !strings.Contains(cmd2, "_snap=''") {
 		t.Fatalf("没有快照时快照变量应当是空串：\n%s", cmd2)
 	}
@@ -374,7 +374,7 @@ func TestProbeCommandLogOffset(t *testing.T) {
 // 新版把「快照 + 所有候选文件大小」合并成**一次** awk 处理，
 // 所以查找是在 awk 的数组里做的 —— 但匹配规则同样必须是整行前缀。
 func TestProbeCommandLogOffsetLookup(t *testing.T) {
-	cmd := probeCommand(ProbeOptions{Dir: "/home/wy/testA", JarName: "a.jar"})
+	cmd := probeCommand(ProbeOptions{Dir: "/opt/demo/app-a", JarName: "a.jar"})
 	for _, want := range []string{
 		`snap[substr($0, 1, i - 1)] = substr($0, i + 1)`,
 		`if (path in snap)`,
@@ -391,7 +391,7 @@ func TestProbeCommandLogOffsetLookup(t *testing.T) {
 // 之前是每个文件一次 wc + 一次 awk + 四次 tail，
 // 远端日志目录几十个文件就是几百次 fork —— 一轮探活要一秒多。
 func TestProbeCommandLowFork(t *testing.T) {
-	cmd := probeCommand(ProbeOptions{Dir: "/home/wy/testA", JarName: "a.jar"})
+	cmd := probeCommand(ProbeOptions{Dir: "/opt/demo/app-a", JarName: "a.jar"})
 	// 一次 wc 拿全部文件大小。
 	if !strings.Contains(cmd, `wc -c "$@"`) {
 		t.Fatalf("应当一次 wc 拿全部文件大小：\n%s", cmd)
@@ -412,7 +412,7 @@ func TestProbeCommandLowFork(t *testing.T) {
 // TestProbeCommandReadComm 找进程时用 shell 内建 read 读 /proc/<pid>/comm，
 // 而不是每个进程 fork 一次 cat —— 远端几百个进程就是几百次 fork。
 func TestProbeCommandReadComm(t *testing.T) {
-	cmd := probeCommand(ProbeOptions{Dir: "/home/wy/testA", JarName: "a.jar"})
+	cmd := probeCommand(ProbeOptions{Dir: "/opt/demo/app-a", JarName: "a.jar"})
 	if !strings.Contains(cmd, `read -r _c < "$_d/comm"`) {
 		t.Fatalf("应当用内建 read 读 comm：\n%s", cmd)
 	}
@@ -466,7 +466,7 @@ func TestListeningPortFallsBackToFirstListening(t *testing.T) {
 // 所以要优先按「进程工作目录 = 远端部署目录」精确匹配。
 func TestProbeCommandMatchesByCwd(t *testing.T) {
 	cmd := probeCommand(ProbeOptions{
-		Dir:     "/home/wuyuan/server/shuangdi-imaster",
+		Dir:     "/opt/demo/demo-project",
 		JarName: "industry-0.0.1-SNAPSHOT.jar",
 	})
 	for _, want := range []string{
@@ -487,11 +487,11 @@ func TestShowProbeLogs(t *testing.T) {
 	lg := func(level, text string) { lines = append(lines, level+" "+text) }
 	pr := ProbeResult{
 		Logs: []ProbeLogFile{
-			{File: "/home/wy/app/logs/app.log", Lines: []string{"line1", "APPLICATION FAILED TO START"}},
-			{File: "/home/wy/app/logs/new.log", Lines: []string{"new1"}},
+			{File: "/opt/demo/app/logs/app.log", Lines: []string{"line1", "APPLICATION FAILED TO START"}},
+			{File: "/opt/demo/app/logs/new.log", Lines: []string{"new1"}},
 		},
 	}
-	showProbeLogs(lg, pr, "/home/wy/app")
+	showProbeLogs(lg, pr, "/opt/demo/app")
 	joined := strings.Join(lines, "\n")
 
 	// 文件名显示成相对部署目录的路径，用户看着短。
@@ -514,12 +514,12 @@ func TestShowProbeLogs(t *testing.T) {
 func TestShowProbeLogsNoLogs(t *testing.T) {
 	var lines []string
 	lg := func(level, text string) { lines = append(lines, level+" "+text) }
-	showProbeLogs(lg, ProbeResult{}, "/home/wy/app")
+	showProbeLogs(lg, ProbeResult{}, "/opt/demo/app")
 	joined := strings.Join(lines, "\n")
 	if !strings.Contains(joined, "没有在远端找到") {
 		t.Fatalf("没有日志时要给说明：\n%s", joined)
 	}
-	if !strings.Contains(joined, "/home/wy/app") {
+	if !strings.Contains(joined, "/opt/demo/app") {
 		t.Fatalf("说明里要带上扫过的目录：\n%s", joined)
 	}
 	// 用户的启动脚本经常把输出扔进 /dev/null —— 得告诉他怎么改。
@@ -536,8 +536,8 @@ func TestShowProbeLogsTruncate(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		all = append(all, "line"+strconv.Itoa(i))
 	}
-	pr := ProbeResult{Logs: []ProbeLogFile{{File: "/home/wy/app/logs/app.log", Lines: all}}}
-	showProbeLogs(lg, pr, "/home/wy/app")
+	pr := ProbeResult{Logs: []ProbeLogFile{{File: "/opt/demo/app/logs/app.log", Lines: all}}}
+	showProbeLogs(lg, pr, "/opt/demo/app")
 	joined := strings.Join(lines, "\n")
 
 	if !strings.Contains(joined, "只显示最后 80 行") {

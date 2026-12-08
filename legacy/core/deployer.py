@@ -10,12 +10,12 @@ class Deployer:
         """
         app_info: {
             'jar_name': 'industry-0.0.1-SNAPSHOT.jar',
-            'sh_name': 'uu-industry.sh',
+            'sh_name': 'demo-start.sh',
             'maven_module': '',  # 可选
-            'ip': '192.168.90.16',
+            'ip': '192.0.2.16',
             'username': 'root',
             'password': '123456',
-            'server_path': '/home/wuyuan/server/jingzhu-imaster'
+            'server_path': '/opt/demo/demo-project'
         }
         log_callback: 回调函数，用于实时输出日志
         """

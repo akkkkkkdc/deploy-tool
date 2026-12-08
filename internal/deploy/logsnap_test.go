@@ -17,8 +17,8 @@ func TestNormalizeRemoteDir(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"/home/wy/testA", "/home/wy/testA"},
-		{"/home/wy/testA/", "/home/wy/testA"},
+		{"/opt/demo/app-a", "/opt/demo/app-a"},
+		{"/opt/demo/app-a/", "/opt/demo/app-a"},
 		{"C:\\app\\logs", "C:/app/logs"},
 		{"", "."},
 		{"   ", "."},
@@ -42,10 +42,10 @@ func TestRemoteAbsPath(t *testing.T) {
 		rel  string
 		want string
 	}{
-		{"/home/wy/testA", "logs/app.log", "/home/wy/testA/logs/app.log"},
+		{"/opt/demo/app-a", "logs/app.log", "/opt/demo/app-a/logs/app.log"},
 		{".", "logs/app.log", "./logs/app.log"},
-		{"/home/wy/testA", "/var/log/app.log", "/var/log/app.log"},
-		{"/home/wy/testA", "", "/home/wy/testA"},
+		{"/opt/demo/app-a", "/var/log/app.log", "/var/log/app.log"},
+		{"/opt/demo/app-a", "", "/opt/demo/app-a"},
 	}
 	for _, c := range cases {
 		if got := remoteAbsPath(c.dir, c.rel); got != c.want {

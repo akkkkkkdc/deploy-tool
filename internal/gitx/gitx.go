@@ -249,7 +249,7 @@ func ExportBranch(dir, branch string) (string, func() error, error) {
 	// （git rev-parse --show-prefix）。
 	//
 	// 别用 filepath.Rel 自己算：git 报的是长路径，用户给的可能是 8.3 短路径
-	// （C:\Users\WUYUAN~1\... vs C:\Users\wuyuan-002\...），两者字符串不同，
+	// （C:\Users\WUYUAN~1\... vs C:\Users\demo-user\...），两者字符串不同，
 	// Rel 会算出一串 ".."，拼回去正好落回仓库自己 —— 导出的就成了当前分支。
 	prefix, err := run(git, dir, "rev-parse", "--show-prefix")
 	if err != nil {

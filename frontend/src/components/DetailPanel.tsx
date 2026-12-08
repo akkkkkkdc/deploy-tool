@@ -281,7 +281,7 @@ function FactsRow({ app }: { app: AppItem }) {
  *      要点开才知道的写法。
  *
  * 现在长这样：
- *   部署分支  [⎇ shuangdi-v8-dev ▾]
+ *   部署分支  [⎇ demo-v8-dev ▾]
  * 点开 → 本地分支列表，选一个就存进去（不用去「编辑应用」弹窗里翻）。
  *
  * 显示规则：

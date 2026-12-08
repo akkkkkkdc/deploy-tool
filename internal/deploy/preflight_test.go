@@ -106,7 +106,7 @@ func TestPreflightNoScriptIsNotAnError(t *testing.T) {
 
 	pf := preflightFull(
 		store.App{
-			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
+			Name: "应用", ServerID: 1, IP: "192.0.2.101", Port: 22, Username: "root",
 			JarName: "a.jar", LocalProjectPath: proj, // 故意不填 ShName
 		},
 		store.Settings{JDKHome: jdk, MavenHome: mvn},
@@ -133,7 +133,7 @@ func TestPreflightInvalidToolchainPaths(t *testing.T) {
 
 	pf := preflightFull(
 		store.App{
-			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
+			Name: "应用", ServerID: 1, IP: "192.0.2.101", Port: 22, Username: "root",
 			JarName: "a.jar", ShName: "start.sh", LocalProjectPath: proj,
 		},
 		store.Settings{JDKHome: bad, MavenHome: bad},
@@ -167,7 +167,7 @@ func TestPreflightAllConfigured(t *testing.T) {
 
 	pf := preflightFull(
 		store.App{
-			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
+			Name: "应用", ServerID: 1, IP: "192.0.2.101", Port: 22, Username: "root",
 			JarName: "a.jar", ShName: "start.sh", LocalProjectPath: proj,
 		},
 		store.Settings{JDKHome: jdk, MavenHome: mvn, MavenRepo: repo},
@@ -197,7 +197,7 @@ func TestPreflightMissingPassword(t *testing.T) {
 	proj := makeProject(t)
 	pf := preflightFull(
 		store.App{
-			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
+			Name: "应用", ServerID: 1, IP: "192.0.2.101", Port: 22, Username: "root",
 			JarName: "a.jar", ShName: "start.sh", LocalProjectPath: proj,
 		},
 		store.Settings{}, "",
@@ -218,7 +218,7 @@ func TestPreflightPrivateKeyCountsAsCredential(t *testing.T) {
 	proj := makeProject(t)
 	pf := Preflight(
 		store.App{
-			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
+			Name: "应用", ServerID: 1, IP: "192.0.2.101", Port: 22, Username: "root",
 			JarName: "a.jar", ShName: "start.sh", LocalProjectPath: proj,
 		},
 		store.Settings{},
@@ -280,7 +280,7 @@ func TestPreflightBlocksBeforeSSH(t *testing.T) {
 func TestPreflightMavenRepoPaths(t *testing.T) {
 	proj := makeProject(t)
 	app := store.App{
-		Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
+		Name: "应用", ServerID: 1, IP: "192.0.2.101", Port: 22, Username: "root",
 		JarName: "a.jar", ShName: "start.sh", LocalProjectPath: proj,
 	}
 
@@ -327,7 +327,7 @@ func TestPreflightJREInsteadOfJDK(t *testing.T) {
 
 	pf := preflightFull(
 		store.App{
-			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
+			Name: "应用", ServerID: 1, IP: "192.0.2.101", Port: 22, Username: "root",
 			JarName: "a.jar", ShName: "start.sh", LocalProjectPath: proj,
 		},
 		store.Settings{JDKHome: jre},
@@ -383,7 +383,7 @@ func TestPreflightRestartSkipsLocal(t *testing.T) {
 
 	for _, mode := range []Mode{ModeRestart, ModeRollback} {
 		pf := Preflight(store.App{
-			Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
+			Name: "应用", ServerID: 1, IP: "192.0.2.101", Port: 22, Username: "root",
 			JarName: "a.jar", ShName: "start.sh",
 			// 故意留空 / 留错：本地工程在只重启时根本用不上
 			LocalProjectPath: "",
@@ -407,7 +407,7 @@ func TestPreflightUploadStillChecksProject(t *testing.T) {
 
 	// 本地路径没填 → 必须拦。
 	pf := Preflight(store.App{
-		Name: "应用", ServerID: 1, IP: "192.168.1.1", Port: 22, Username: "root",
+		Name: "应用", ServerID: 1, IP: "192.0.2.101", Port: 22, Username: "root",
 		JarName: "a.jar", ShName: "start.sh",
 	}, store.Settings{}, sshx.Auth{Password: "pw"}, ModeUpload)
 	if !pf.Failed() {

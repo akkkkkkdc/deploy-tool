@@ -15,7 +15,7 @@ func TestSaveAppBranch(t *testing.T) {
 		Name:             "带分支的应用",
 		JarName:          "app.jar",
 		ShName:           "start.sh",
-		LocalProjectPath: `D:\work\demo`,
+		LocalProjectPath: `D:\demo\svc`,
 		Branch:           "feature/login",
 	})
 	if err != nil {
@@ -91,13 +91,13 @@ func TestAppBranchDefaultsToEmpty(t *testing.T) {
 func TestConfigRoundTripKeepsBranch(t *testing.T) {
 	src := openTestStore(t)
 	if _, err := src.SaveServer(Server{
-		Name: "生产机", IP: "192.168.90.16", Port: 22, Username: "root",
+		Name: "生产机", IP: "192.0.2.16", Port: 22, Username: "root",
 	}, ServerAuth{Password: "pw"}); err != nil {
 		t.Fatalf("存服务器失败: %v", err)
 	}
 	if _, err := src.SaveApp(App{
 		ServerID: 1, Name: "行业应用", JarName: "industry.jar", ShName: "start.sh",
-		ServerPath: "/opt/app", LocalProjectPath: `D:\work\demo`,
+		ServerPath: "/opt/app", LocalProjectPath: `D:\demo\svc`,
 		Branch: "feature/login", ProbeEnabled: true,
 	}); err != nil {
 		t.Fatalf("存应用失败: %v", err)

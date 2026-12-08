@@ -91,7 +91,7 @@ func TestIsLogFile(t *testing.T) {
 			t.Errorf("%q 应该算日志文件", n)
 		}
 	}
-	for _, n := range []string{"deploy.txt", "application-uat.yaml", "industry.jar", "uu-industry.sh"} {
+	for _, n := range []string{"deploy.txt", "application-uat.yaml", "industry.jar", "demo-start.sh"} {
 		if isLogFile(n) {
 			t.Errorf("%q 不该算日志文件", n)
 		}

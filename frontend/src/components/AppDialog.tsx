@@ -272,7 +272,7 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
               id="app-serverpath"
               className="input"
               value={serverPath}
-              placeholder="/home/wy/testA"
+              placeholder="/opt/demo/app-a"
               onChange={(e) => setServerPath(e.target.value)}
             />
             <span className="hint">

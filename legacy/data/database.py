@@ -52,7 +52,7 @@ _auto_migrate_legacy()
 
 def get_encryption_key():
     """生成一个稳定的加密key（基于固定种子）"""
-    key_bytes = hashlib.sha256(b"jingzhu-deploy-tool-secret-key-2024").digest()
+    key_bytes = hashlib.sha256(b"demo-deploy-tool-secret-key-2024").digest()
     return base64.urlsafe_b64encode(key_bytes)
 
 

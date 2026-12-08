@@ -59,7 +59,7 @@ func TestRestoreRemoteJarRejectsBadVersion(t *testing.T) {
 					t.Fatalf("版本名 %q 没被拦下，已经走到 SSH 调用（panic: %v）", v, r)
 				}
 			}()
-			err := restoreRemoteJar(nil, "/home/wy/app", "app.jar", v)
+			err := restoreRemoteJar(nil, "/opt/demo/app", "app.jar", v)
 			if err == nil {
 				t.Fatalf("版本名 %q 应当被拒绝，却返回 nil", v)
 			}
@@ -118,7 +118,7 @@ func TestShQuote(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"abc", `'abc'`},
 		{"", `''`},
-		{"/home/wy/app", `'/home/wy/app'`},
+		{"/opt/demo/app", `'/opt/demo/app'`},
 		{"a b", `'a b'`},
 		{"a'b", `'a'\''b'`},
 		{"'; rm -rf /; '", `''\''; rm -rf /; '\'''`},

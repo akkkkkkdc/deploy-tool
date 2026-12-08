@@ -56,7 +56,7 @@ func TestTaskStateFor(t *testing.T) {
 
 // TestFillScriptTemplate 已知的两个占位符要替掉，不知道的三个要留着。
 func TestFillScriptTemplate(t *testing.T) {
-	out := fillScriptTemplate(scriptTemplateMarkdown, "industry-0.0.1-SNAPSHOT.jar", "/home/wuyuan/server/imaster")
+	out := fillScriptTemplate(scriptTemplateMarkdown, "industry-0.0.1-SNAPSHOT.jar", "/opt/demo/demo-project")
 
 	if strings.Contains(out, "{{JAR_NAME}}") {
 		t.Error("Jar 名应当被替掉")
@@ -67,7 +67,7 @@ func TestFillScriptTemplate(t *testing.T) {
 	if strings.Contains(out, "{{REMOTE_DIR}}") {
 		t.Error("远端目录应当被替掉")
 	}
-	if !strings.Contains(out, "/home/wuyuan/server/imaster") {
+	if !strings.Contains(out, "/opt/demo/demo-project") {
 		t.Error("远端目录没替进去")
 	}
 

@@ -146,7 +146,7 @@ export default function SettingsDialog({ onClose, onSaved, onImported }: Props) 
           <input
             className="input"
             value={s.jdkHome}
-            placeholder="例如：C:\environments\java"
+            placeholder="例如：C:\demo\jdk"
             onChange={(e) => setSettings({ ...s, jdkHome: e.target.value })}
           />
           <span className="hint">需包含 bin\javac；构建时设置 JAVA_HOME。</span>

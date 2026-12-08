@@ -15,10 +15,10 @@
 | 字段 | 说明 | 示例 |
 |---|---|---|
 | 服务器名称 | 给服务器起个名字 | 测试环境服务器 |
-| IP 地址 | 服务器 IP | 192.168.90.16 |
+| IP 地址 | 服务器 IP | 192.0.2.16 |
 | 用户名 | SSH 登录用户名 | root |
 | 密码 | SSH 登录密码 | —— |
-| 项目路径 | 服务器上项目所在目录 | /home/wuyuan/server/jingzhu-imaster |
+| 项目路径 | 服务器上项目所在目录 | /opt/demo/demo-project |
 | 备注 | 备注信息（可选） | —— |
 
 > ⚠️ **密码不会被泄露**，在配置文件中以 AES 加密存储。
@@ -33,13 +33,13 @@
 |---|---|---|
 | 应用名称 | 应用标识名 | industry |
 | Jar 包名 | 编译后的 Jar 包名 | industry-0.0.1-SNAPSHOT.jar |
-| 启动脚本 | 服务器上的 .sh 脚本名 | uu-industry.sh |
-| 脚本路径 | 脚本所在目录（不填则使用项目路径） | /home/wuyuan/server/scripts |
+| 启动脚本 | 服务器上的 .sh 脚本名 | demo-start.sh |
+| 脚本路径 | 脚本所在目录（不填则使用项目路径） | /opt/demo/scripts |
 | 脚本参数 | start / stop / restart | restart |
 | Maven模块 | 多模块项目时填子模块名（可选） | industry-module |
-| 本地项目路径 | 本地 IDEA 项目根目录 | D:/ideaProjects/companyProject/IMasterR/iMaster-Api |
+| 本地项目路径 | 本地 IDEA 项目根目录 | D:/demo/order-service |
 
-> 💡 **脚本路径**：如果启动脚本 `uu-industry.sh` 和 Jar 包不在同一个目录，在这里填写脚本所在的目录路径。
+> 💡 **脚本路径**：如果启动脚本 `demo-start.sh` 和 Jar 包不在同一个目录，在这里填写脚本所在的目录路径。
 
 ---
 

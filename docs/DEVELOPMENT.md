@@ -93,8 +93,8 @@ Maven 的输出本来就走管道进应用内的「部署日志」面板，那�
 
 **问题**：远端部署目录（Jar 传到服务器哪个目录）原先存在 `servers.server_path` 上。
 但一台服务器往往跑**多个应用**，各自部署到不同目录 —— 放在服务器层级根本表达不了。
-本机真实数据就是这样：服务器「外」下面挂着 `industry` 和 `hello 测试` 两个应用，
-共用一个目录 `/home/wy/testA`，明显不够用。
+本机真实数据就是这样：服务器「外」下面挂着 `industry` 和 `示例应用` 两个应用，
+共用一个目录 `/opt/demo/app-a`，明显不够用。
 
 **改法**：
 
@@ -112,7 +112,7 @@ Maven 的输出本来就走管道进应用内的「部署日志」面板，那�
 3. 服务器上的旧值**保留不删**，作为「新建应用时预填远端部署目录」的默认值
 
 > 回填只做一次：用户把某个应用的目录改成自己的之后，下次启动不会被冲回去
-> （已实测：改成 `/home/wy/testB-hello` 后再次启动，值保持不变）。
+> （已实测：改成 `/opt/demo/app-b` 后再次启动，值保持不变）。
 
 另外补了一个护栏：远端目录和脚本目录都为空时直接报错
 「未配置远端部署目录，请先在应用配置里填写「远端部署目录」」，
@@ -322,8 +322,8 @@ datalist 在 WebView2 / Chromium 里渲染成**系统原生下拉框** —— �
 设置里 JDK / Maven / 本地仓库**一个字都没配**时点「部署」，日志里是这样的：
 
 ```
-正在连接 192.168.90.40:22 ...
-[err] SSH 连接失败：192.168.90.40:22 — dial tcp ...: 目标计算机积极拒绝
+正在连接 192.0.2.40:22 ...
+[err] SSH 连接失败：192.0.2.40:22 — dial tcp ...: 目标计算机积极拒绝
 ```
 
 **一个 JDK / Maven 的字都没有。** 新用户看到这个只会一脸茫然：
@@ -415,7 +415,7 @@ SSH 连上之后多跑一条 `command -v java`：远端 PATH 里没有 `java` �
 
 ### ② 顶栏「脚本模板」按钮
 
-用户给了一份自己的 `uu-industry.sh` 当参考。工具把它改写成模板
+用户给了一份自己的 `demo-start.sh` 当参考。工具把它改写成模板
 （`script_template.md`，`go:embed`），顶栏加一个「脚本模板」按钮，
 点开是一份带说明的完整参考 + 一键复制。
 
@@ -493,7 +493,7 @@ SSH 连上之后多跑一条 `command -v java`：远端 PATH 里没有 `java` �
 用户看到「新增应用」弹窗里挂着「健康检查 URL」和「启动日志文件」，
 问「这啥玩意，没用就剔除掉」。
 
-**先看用户的实际脚本再决定**（`uu-industry.sh`）：
+**先看用户的实际脚本再决定**（`demo-start.sh`）：
 
 ```sh
 SERVER_PORT=9500
@@ -515,8 +515,8 @@ nohup java -jar $APP_NAME ----spring.profiles.active=$ACTIVE --server.port=$SERV
 
 ### ④ 同一个 jar 名的应用怎么区分
 
-用户的库里 **id32（industry）和 id34（双弟）用的是同一个 jar 名**
-（`industry-0.0.1-SNAPSHOT.jar`），还都在 `192.168.90.56` 上。
+用户的库里 **id32（industry）和 id34（示例应用）用的是同一个 jar 名**
+（`industry-0.0.1-SNAPSHOT.jar`），还都在 `192.0.2.56` 上。
 光按 jar 名找进程会**认错人**。
 
 所以找进程时加了一层精确匹配：优先取「`/proc/<pid>/cwd` == 远端部署目录」
@@ -534,8 +534,8 @@ nohup java -jar $APP_NAME ----spring.profiles.active=$ACTIVE --server.port=$SERV
 `@DIR@` / `@LOGPATH@` 被 `shQuote` 加了单引号后又被塞进**双引号**里：
 
 ```sh
-_logfile="'/home/wy/testA'/$_f"     # 单引号成了路径的一部分
-if [ "$_logfile" = "'/home/wy/testA/nohup.out'" ]; then   # 永远不相等
+_logfile="'/opt/demo/app-a'/$_f"     # 单引号成了路径的一部分
+if [ "$_logfile" = "'/opt/demo/app-a/nohup.out'" ]; then   # 永远不相等
 ```
 
 远端路径带上字面单引号 → 文件读不到、日志偏移永远对不上。
@@ -553,7 +553,7 @@ $ SIM_PID=4242 SIM_NOLISTEN=0 ... bash sim.sh
 __PID__
 4242
 __LOGFILE__
-/home/wy/testA/nohup.out
+/opt/demo/app-a/nohup.out
 __LOGTAIL__
 2026-12-03 10:00:12.331 INFO ... Tomcat started on port(s): 8080 (http) ...
 2026-12-03 10:00:15.120 INFO ... Started App in 12.345 seconds
@@ -715,7 +715,7 @@ done
 
 ```
 __LOGFILE__
-/home/wy/app.log
+/opt/demo/app.log
 __LOGTAIL__
 <行>
 <行>
@@ -725,10 +725,10 @@ __LOGTAIL__
 
 ```
 __LOGS__
-__DT_FILE__ /home/wy/app/logs/app.log
+__DT_FILE__ /opt/demo/app/logs/app.log
 __DT_BODY__
 <行>
-__DT_FILE__ /home/wy/app/logs/new.log
+__DT_FILE__ /opt/demo/app/logs/new.log
 __DT_BODY__
 <行>
 ```
@@ -749,7 +749,7 @@ Caused by: java.lang.IllegalStateException: bean init failed
 
 ### ⑤ 一个绕不过去的现实：用户的脚本把输出扔进了 /dev/null
 
-用户的 `uu-industry.sh` 原文：
+用户的 `demo-start.sh` 原文：
 
 ```sh
 nohup java -jar $APP_NAME ... >/dev/null 2>&1 &
@@ -762,7 +762,7 @@ nohup java -jar $APP_NAME ... >/dev/null 2>&1 &
 
 ```
 没有在远端找到本次部署写出来的日志
-（已扫描部署目录 /home/wy/app 及其下 0~2 层的 *.log / *.out）
+（已扫描部署目录 /opt/demo/app 及其下 0~2 层的 *.log / *.out）
 如果你的启动脚本把输出重定向到了 /dev/null，这里就拿不到内容 ——
 把脚本里的 `>/dev/null 2>&1` 改成 `> logs/<名字>.log 2>&1` 就能在这里看到了
 ```
@@ -1301,7 +1301,7 @@ v2 启动时：
 
 ### 为什么换掉 Fernet
 
-旧版密码是 `sha256("jingzhu-deploy-tool-secret-key-2024")` 派生的 Fernet 密钥——**种子写死在代码里**，
+旧版密码是 `sha256("demo-deploy-tool-secret-key-2024")` 派生的 Fernet 密钥——**种子写死在代码里**，
 任何拿到 `deploy_tool.db` 的人都能解出明文。新版改用 DPAPI，密文与 Windows 登录账户绑定，
 把库文件拷到别的机器也解不开。
 
@@ -1420,7 +1420,7 @@ deploy-tool/
 - **Maven 打包不弹控制台窗口**：运行时验证（枚举顶层窗口 + 前后快照差集），
   并带一条**反向对照**用例——故意让子进程分配新控制台时必须能检测到窗口，
   否则「没检测到窗口」证明不了任何事
-- **部署全链路真机跑通**：`hello 测试` → `192.168.90.40` 成功，
+- **部署全链路真机跑通**：`示例应用` → `192.0.2.40` 成功，
   `deploy_history` 留下 `success` 记录，`host_keys` 里留下首次信任的主机密钥
 
 ### v2.2 这一轮的验证
@@ -1462,10 +1462,10 @@ deploy-tool/
 | 验证项 | 方式 | 结果 |
 |---|---|---|
 | 远端目录下沉 | 真实库副本上跑一次，核对 SQLite | `apps.server_path` 列已建；4 个应用各自继承了原服务器路径；服务器历史值保留；迁移标记已写 |
-| 迁移幂等 | 把某应用目录改成 `/home/wy/testB-hello` 后再次启动 | 值保持不变，没有被回填覆盖 |
+| 迁移幂等 | 把某应用目录改成 `/opt/demo/app-b` 后再次启动 | 值保持不变，没有被回填覆盖 |
 | 密码回显 | UIA 真点「编辑服务器」 | 密码框已回填（13 位），掩码显示；点「显示」后 `IsPassword` 由 true 变 false，再点「隐藏」恢复 |
 | 服务器弹窗无路径字段 | 枚举弹窗内所有输入框 | 只有 名称/分组/IP/端口/用户名/密码/备注，**没有**远端部署目录 |
-| 应用弹窗有路径字段 | UIA 真点「编辑应用」 | 「远端部署目录」字段存在且已预填 `/home/wy/testA`（14 位） |
+| 应用弹窗有路径字段 | UIA 真点「编辑应用」 | 「远端部署目录」字段存在且已预填 `/opt/demo/app-a`（14 位） |
 
 > UIA 交互测试 **20/20 通过**，全程只用 `InvokePattern`，不移动鼠标。
 > 截图见 [`screenshots/08-server-dialog.png`](screenshots/08-server-dialog.png)
@@ -1569,7 +1569,7 @@ internal/store   （v2.5 的 4 项时区单测继续通过）
 | 步骤条第 7 步 | 按 Y 坐标数「探活」标签 | 开启时有 1 个 |
 | 点一下关闭 | 再数一次 | 变成 0 个（UI 里彻底不画了） |
 | 固定的六步 | 逐个找 | 关掉后仍是 6 个 |
-| 落库 | 直接查 sqlite | `hello 测试` 的 `probe_enabled` 变成 0，其它 3 个应用仍是 1 |
+| 落库 | 直接查 sqlite | `示例应用` 的 `probe_enabled` 变成 0，其它 3 个应用仍是 1 |
 
 **回归**（全部在最终交付产物 `build/bin/DeployTool.exe` 上重跑）：
 
@@ -1670,8 +1670,8 @@ internal/deploy  TestPreflightEmptyApp          全空配置要把该说的都�
 
 ## 已知限制
 
-1. ~~部署全链路未实跑~~ —— **已在真机跑通**：2026-12-02 用 `hello 测试` 部署到
-   `192.168.90.40` 成功（`deploy_history` 里有 `success` 记录，主机密钥也已被
+1. ~~部署全链路未实跑~~ —— **已在真机跑通**：2026-12-02 用 `示例应用` 部署到
+   `192.0.2.40` 成功（`deploy_history` 里有 `success` 记录，主机密钥也已被
    TOFU 信任并落库）。八个步骤全部走通：Maven 打包 → 定位 Jar → SFTP 上传 →
    写 deploy.txt → `ls -lh` 校验 → 执行启动脚本 → 记录历史。
    唯一暴露出来的问题是本地 Maven 借道 `cmd.exe` 会弹控制台窗口（见 v2.1 变更，已修）。

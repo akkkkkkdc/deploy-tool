@@ -221,7 +221,7 @@ export default function ServerDialog({ server, groups, onClose, onSaved, onRefre
               id="server-ip"
               className="input"
               value={ip}
-              placeholder="192.168.90.16"
+              placeholder="192.0.2.16"
               onChange={(e) => setIp(e.target.value)}
             />
           </div>

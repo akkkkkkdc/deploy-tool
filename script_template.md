@@ -18,7 +18,7 @@
 
 ## 模板
 
-把下面内容存成一个 `.sh` 文件（文件名随意，例如 `uu-industry.sh`），
+把下面内容存成一个 `.sh` 文件（文件名随意，例如 `demo-start.sh`），
 传到应用的**远端部署目录**里，再在应用配置里把「启动脚本」填成这个文件名
 （只填文件名，不带路径）。
 
@@ -135,7 +135,7 @@ esac
 | 占位符 | 填什么 | 谁来填 |
 |---|---|---|
 | `{{JAR_NAME}}` | Jar 包名，和部署上去的文件名一致（如 `industry-0.0.1-SNAPSHOT.jar`） | **自动填**，取当前应用的 Jar 名 |
-| `{{REMOTE_DIR}}` | 远端部署目录（如 `/home/wuyuan/server/shuangdi-imaster`） | **自动填**，取当前应用的远端部署目录 |
+| `{{REMOTE_DIR}}` | 远端部署目录（如 `/opt/demo/demo-project`） | **自动填**，取当前应用的远端部署目录 |
 | `{{PORT}}` | 服务端口（如 `9500`） | **要自己填** |
 | `{{ACTIVE_PROFILE}}` | 启动环境，Spring profile（如 `uat`） | **要自己填** |
 | `{{OOM_NAME}}` | OOM dump 文件名前缀（如 `industry`） | **要自己填** |

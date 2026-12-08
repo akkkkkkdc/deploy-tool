@@ -212,7 +212,7 @@ class SettingsDialog(QDialog):
         self.maven_repo_le.setPlaceholderText("例如：D:/Softwares/study/maven-jarDeDeBao")
         form.addRow("Maven 仓库路径:", self.maven_repo_le)
 
-        hint = QLabel("📌 JDK路径：编译用的 JDK（你的 C:\\environments\\java）\n📌 Maven路径：Maven 安装目录\n📌 仓库路径：本地仓库目录\n全部留空则使用系统环境变量默认值")
+        hint = QLabel("📌 JDK路径：编译用的 JDK（你的 C:\\demo\\jdk）\n📌 Maven路径：Maven 安装目录\n📌 仓库路径：本地仓库目录\n全部留空则使用系统环境变量默认值")
         hint.setStyleSheet("color: #a6adc8; font-size: 11px; padding: 5px;")
         layout.addLayout(form)
         layout.addWidget(hint)
@@ -248,10 +248,10 @@ class ServerDialog(QDialog):
         layout = QFormLayout(self)
 
         self.name_le = QLineEdit(text=self.server.get('name', ''), placeholderText="例如：测试环境服务器1")
-        self.ip_le = QLineEdit(text=self.server.get('ip', ''), placeholderText="例如：192.168.90.16")
+        self.ip_le = QLineEdit(text=self.server.get('ip', ''), placeholderText="例如：192.0.2.16")
         self.username_le = QLineEdit(text=self.server.get('username', 'root'), placeholderText="用户名")
         self.password_le = QLineEdit(text=self.server.get('password', ''), placeholderText="密码", echoMode=QLineEdit.EchoMode.Password)
-        self.server_path_le = QLineEdit(text=self.server.get('server_path', '/home/wuyuan/server/jingzhu-imaster'), placeholderText="/home/wuyuan/server/jingzhu-imaster")
+        self.server_path_le = QLineEdit(text=self.server.get('server_path', '/opt/demo/demo-project'), placeholderText="/opt/demo/demo-project")
         self.remark_le = QLineEdit(text=self.server.get('remark', ''), placeholderText="备注（可选）")
 
         layout.addRow("服务器名称:", self.name_le)
@@ -299,9 +299,9 @@ class AppDialog(QDialog):
 
         self.name_le = QLineEdit(text=self.app.get('name', ''), placeholderText="例如：industry")
         self.jar_name_le = QLineEdit(text=self.app.get('jar_name', ''), placeholderText="例如：industry-0.0.1-SNAPSHOT.jar")
-        self.sh_name_le = QLineEdit(text=self.app.get('sh_name', ''), placeholderText="例如：uu-industry.sh")
+        self.sh_name_le = QLineEdit(text=self.app.get('sh_name', ''), placeholderText="例如：demo-start.sh")
         self.maven_module_le = QLineEdit(text=self.app.get('maven_module', ''), placeholderText="多模块项目填子模块名（可选）")
-        self.local_project_path_le = QLineEdit(text=self.app.get('local_project_path', ''), placeholderText="例如：D:\\ideaProjects\\companyProject\\IMasterR\\iMaster-Api")
+        self.local_project_path_le = QLineEdit(text=self.app.get('local_project_path', ''), placeholderText="例如：D:\\demo\\order-service")
 
         self.server_cmb = QComboBox()
         self.server_cmb.addItems([s['name'] for s in self.servers])

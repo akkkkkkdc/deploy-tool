@@ -14,7 +14,7 @@ func TestExportConfigHasNoCredentials(t *testing.T) {
 	s := openTestStore(t)
 
 	if _, err := s.SaveServer(Server{
-		Name: "生产机", IP: "192.168.90.16", Port: 22, Username: "root",
+		Name: "生产机", IP: "192.0.2.16", Port: 22, Username: "root",
 	}, ServerAuth{Password: "SuperSecret123"}); err != nil {
 		t.Fatalf("存服务器失败: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestExportConfigOmitsMavenRealm(t *testing.T) {
 func TestImportConfigMerges(t *testing.T) {
 	src := openTestStore(t)
 	if _, err := src.SaveServer(Server{
-		Name: "生产机", IP: "192.168.90.16", Port: 22, Username: "root",
+		Name: "生产机", IP: "192.0.2.16", Port: 22, Username: "root",
 	}, ServerAuth{Password: "pw"}); err != nil {
 		t.Fatalf("存服务器失败: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestImportConfigMerges(t *testing.T) {
 	// 目标机器：已有一台同 IP 的服务器（带密码），配置内容不同。
 	dst := openTestStore(t)
 	dstID, err := dst.SaveServer(Server{
-		Name: "老名字", IP: "192.168.90.16", Port: 22, Username: "deployer",
+		Name: "老名字", IP: "192.0.2.16", Port: 22, Username: "deployer",
 	}, ServerAuth{Password: "existing-pw"})
 	if err != nil {
 		t.Fatalf("存服务器失败: %v", err)

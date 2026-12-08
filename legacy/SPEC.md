@@ -7,13 +7,13 @@
 - IP地址
 - 用户名
 - 密码（加密存储）
-- 服务器项目路径（如 `/home/wuyuan/server/jingzhu-imaster`）
+- 服务器项目路径（如 `/opt/demo/demo-project`）
 - 备注
 
 ### 2. 应用管理（增删改查）
 - 应用名称
 - Jar包名（如 `industry-0.0.1-SNAPSHOT.jar`）
-- 启动脚本名（如 `uu-industry.sh`）
+- 启动脚本名（如 `demo-start.sh`）
 - 关联的服务器（一个应用对应一个服务器）
 - Maven模块名（非必填，用于多模块项目）
 
@@ -61,8 +61,8 @@
 │              │                                              │
 │  ▼ 测试环境   │  当前应用：industry (测试环境)                │
 │    ├ 服务器1  │  Jar: industry-0.0.1-SNAPSHOT.jar           │
-│    └ 服务器2  │  脚本: uu-industry.sh                        │
-│  ▼ 生产环境   │  服务器: 192.168.90.16                       │
+│    └ 服务器2  │  脚本: demo-start.sh                        │
+│  ▼ 生产环境   │  服务器: 192.0.2.16                       │
 │    └ 服务器3  │                                              │
 │              │  ┌────────────────────────────────────────┐ │
 │  [+ 新增服务器]│  │  部署日志输出区域                        │ │
@@ -96,7 +96,7 @@
 ## 文件结构
 
 ```
-jingzhu-deploy-tool/
+demo-deploy-tool/
 ├── SPEC.md
 ├── main.py              # 入口
 ├── ui/

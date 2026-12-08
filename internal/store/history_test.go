@@ -26,7 +26,7 @@ func seedHistory(t *testing.T, s *Store, n int) {
 		_, err := s.db.Exec(`INSERT INTO deploy_history
 			(app_id, app_name, jar_name, server_ip, status, deployed_at, duration_ms, startup_ms)
 			VALUES (?,?,?,?,?,?,?,?)`,
-			i, fmt.Sprintf("应用%d", i), "app.jar", "192.168.1.1", "success",
+			i, fmt.Sprintf("应用%d", i), "app.jar", "192.0.2.101", "success",
 			fmt.Sprintf("2026-01-%02d 10:00:00", i%28+1), 1000+i, 0)
 		if err != nil {
 			t.Fatalf("写入第 %d 条历史失败: %v", i, err)

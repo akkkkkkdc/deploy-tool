@@ -21,7 +21,7 @@ func newTestStore(t *testing.T) (*Store, int) {
 	res, err := st.db.Exec(
 		`INSERT INTO servers (name, ip, port, username, password_encrypted, server_path)
 		 VALUES (?,?,?,?,?,?)`,
-		"测试机", "192.168.1.1", 22, "root", "x", "/opt/app")
+		"测试机", "192.0.2.101", 22, "root", "x", "/opt/app")
 	if err != nil {
 		t.Fatalf("插入服务器失败: %v", err)
 	}
@@ -33,7 +33,7 @@ func newTestStore(t *testing.T) (*Store, int) {
 		                   probe_url, probe_log)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
 		sid, "测试应用", "app.jar", "start.sh", "/opt/app", "demo",
-		`D:\work\demo`, "restart", "/opt/app", 1,
+		`D:\demo\svc`, "restart", "/opt/app", 1,
 		"http://127.0.0.1:8080/actuator/health", "nohup.out")
 	if err != nil {
 		t.Fatalf("插入应用失败: %v", err)
