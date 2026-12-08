@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { API, errText } from '../api'
 import type {
   AppItem,
+  BranchCheck,
   PortCheck,
   RemoteFacts,
   RemoteProcessStatus,
@@ -16,6 +17,7 @@ import {
   IconPackage,
   IconRefresh,
   IconRocket,
+  IconStop,
 } from './Icon'
 
 interface Props {
@@ -27,6 +29,8 @@ interface Props {
   onDeploy: (app: AppItem) => void
   /** 打开「其它部署方式」菜单（只上传 / 只重启 / 回滚）。 */
   onDeployMenu?: (app: AppItem, x: number, y: number) => void
+  /** 取消正在进行的部署。 */
+  onCancel?: () => void
   onReveal: (path: string) => void
   onSelect: (s: Selection) => void
   /** 打开远端日志浏览器。 */
@@ -135,6 +139,39 @@ function ProcessRow({ app }: { app: AppItem }) {
 }
 
 /**
+ * 小仪表：一条细横条 + 数值。
+ *
+ * 用户 12-08 提的：「其他指标能不能用小的图形化展示」。
+ * 原来那一行是纯文字（核数 / 负载 / 内存 / 磁盘 / Java 版本挤在一行），
+ * 看不出哪个高哪个低 —— 现在每个指标一条小条，
+ * 一眼扫过去就知道内存快满了、磁盘还剩多少。
+ */
+function Meter({
+  label,
+  percent,
+  value,
+  title,
+}: {
+  label: string
+  percent: number
+  value: string
+  title?: string
+}) {
+  const p = Math.max(0, Math.min(100, Math.round(percent)))
+  // 75% 开始变黄，90% 变红 —— 跟部署前体检的阈值一致。
+  const level = p >= 90 ? 'danger' : p >= 75 ? 'warn' : 'ok'
+  return (
+    <span className="meter" title={title ?? `${label} ${p}%`}>
+      <span className="meter-label">{label}</span>
+      <span className={'meter-track meter-' + level}>
+        <span className="meter-fill" style={{ width: p + '%' }} />
+      </span>
+      <span className="meter-val">{value}</span>
+    </span>
+  )
+}
+
+/**
  * 「远端实况」状态行。
  *
  * 一次 SSH 往返拿回 CPU / 内存 / 磁盘 / Java 版本。
@@ -165,28 +202,43 @@ function FactsRow({ app }: { app: AppItem }) {
 
   const notes = st?.notes ?? []
 
+  // 负载是「每个核的排队任务数」，要除以核数才是百分比。
+  const cores = st?.cores ?? 0
+  const load1 = Number.parseFloat((st?.loadAvg ?? '').trim().split(/\s+/)[0] ?? '')
+  const loadPct = cores > 0 && Number.isFinite(load1) ? (load1 / cores) * 100 : 0
+
   return (
     <>
       <dt>远端实况</dt>
-      <dd className="kv-wrap">
+      <dd className="kv-wrap kv-facts">
         {st ? (
-          <>
-            <span className="mono">{st.cores > 0 ? `${st.cores} 核` : 'CPU 未知'}</span>
-            {st.loadAvg && <span className="muted"> · 负载 {st.loadAvg}</span>}
+          <div className="meters">
+            {cores > 0 && (
+              <Meter
+                label="CPU"
+                percent={loadPct}
+                value={`${cores} 核 · 负载 ${st.loadAvg}`}
+                title={`${cores} 核，负载 ${st.loadAvg}（约 ${Math.round(loadPct)}%）`}
+              />
+            )}
             {st.memTotalMb > 0 && (
-              <span className="muted">
-                {' '}
-                · 内存 {st.memUsedMb}/{st.memTotalMb} MB（{st.memPercent}%）
-              </span>
+              <Meter
+                label="内存"
+                percent={st.memPercent}
+                value={`${st.memUsedMb}/${st.memTotalMb} MB`}
+                title={`已用 ${st.memPercent}%`}
+              />
             )}
             {st.diskTotalMb > 0 && (
-              <span className="muted">
-                {' '}
-                · 磁盘剩 {st.diskFreeMb} MB（已用 {st.diskPercent}%）
-              </span>
+              <Meter
+                label="磁盘"
+                percent={st.diskPercent}
+                value={`剩 ${st.diskFreeMb} MB`}
+                title={`已用 ${st.diskPercent}%，剩余 ${st.diskFreeMb} MB`}
+              />
             )}
-            {st.javaVersion && <span className="muted"> · {st.javaVersion}</span>}
-          </>
+            {st.javaVersion && <span className="meter-java mono">{st.javaVersion}</span>}
+          </div>
         ) : err ? (
           <span className="muted">查不到：{err}</span>
         ) : (
@@ -202,6 +254,66 @@ function FactsRow({ app }: { app: AppItem }) {
           <IconRefresh size={13} />
         </button>
         {notes.length > 0 && <div className="facts-notes">{notes.join('；')}</div>}
+      </dd>
+    </>
+  )
+}
+
+/**
+ * 「部署分支」状态行。
+ *
+ * 分支以前**只在「编辑应用」弹窗里有** —— 主界面上一眼看不到，
+ * 用户根本不知道自己下次会打哪个分支（用户 12-08 提的）。
+ *
+ * 两件事：
+ *   - 配置里指定的分支（app.branch，免费，直接在数据里）；
+ *   - 本地当前在哪个分支上（要点一下查，跑一次 git）。
+ * 两个不一致时标出来 —— 打错分支上线是很疼的事。
+ */
+function BranchRow({ app }: { app: AppItem }) {
+  const [st, setSt] = useState<BranchCheck | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+
+  const check = async () => {
+    setBusy(true)
+    setErr('')
+    try {
+      setSt(await API.deployBranchCheck(app.id))
+    } catch (e) {
+      setErr(errText(e))
+      setSt(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <dt>部署分支</dt>
+      <dd>
+        <span className="proc-state">
+          {app.branch ? (
+            <span className="mono">{app.branch}</span>
+          ) : (
+            <span className="muted">未指定（跟随本地当前分支）</span>
+          )}
+          {st && st.differs && (
+            <span className="branch-warn">
+              · 本地当前是 {st.current}，和部署分支不一致 —— 部署时会先问一遍
+            </span>
+          )}
+          <button
+            className="btn btn-sm btn-icon"
+            onClick={() => void check()}
+            disabled={busy}
+            title="查一下本地当前在哪个分支上"
+            aria-label="查询本地当前分支"
+          >
+            <IconRefresh size={13} />
+          </button>
+        </span>
+        {err && <span className="muted"> 查不到：{err}</span>}
       </dd>
     </>
   )
@@ -382,6 +494,18 @@ export default function DetailPanel(p: Props) {
             <IconLog size={14} />
             远端日志
           </button>
+          {/* 部署中：部署键旁边冒出一个红色的「取消」——
+              用户刚点完部署，眼睛就在这儿，不用满屏找。 */}
+          {p.running && p.onCancel && (
+            <button
+              className="btn btn-danger btn-lg"
+              onClick={() => p.onCancel?.()}
+              title="取消正在进行的部署（不会自动回滚线上）"
+            >
+              <IconStop size={15} />
+              取消
+            </button>
+          )}
           {/* 部署按钮 + 下拉箭头：默认就是标准部署，另外三种方式收在箭头里。 */}
           <div className="deploy-split">
             <button
@@ -452,6 +576,7 @@ export default function DetailPanel(p: Props) {
           <dd>
             <PathCell value={a.localProjectPath} onReveal={p.onReveal} />
           </dd>
+          <BranchRow app={a} />
           <dt>Maven 模块</dt>
           <dd className="mono">{a.mavenModule || <span className="muted">整包构建</span>}</dd>
         </dl>

@@ -197,9 +197,12 @@ func parseRemoteFacts(out string) RemoteFacts {
 		Notes:       []string{},
 	}
 
-	if f.JavaVersion == "" {
-		f.Notes = append(f.Notes, "远端 PATH 里没有 java —— 启动脚本里若已设 JAVA_HOME 可忽略这一条")
-	}
+	// **没有 java 不再报 note**（用户 12-08 明确要求去掉这一行）。
+	//
+	// 理由：启动脚本里自己 export JAVA_HOME 是常态，
+	// java 根本不需要在 PATH 里 —— 这条提示在绝大多数机器上都是噪音，
+	// 反而把真正该看的（磁盘、端口）挤下去了。
+	// Java 版本本身照样显示（拿得到就显示），只是不再为"拿不到"多嘴。
 
 	mem := strings.Fields(kv["MEM"])
 	switch {

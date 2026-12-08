@@ -89,14 +89,12 @@ func TestParseRemoteFactsNoJava(t *testing.T) {
 	if f.JavaVersion != "" {
 		t.Errorf("Java 版本应是空串，实际 %q", f.JavaVersion)
 	}
-	found := false
+	// 没有 java **不再**报 note（用户 12-08 要求去掉这一行）：
+	// 启动脚本里自己 export JAVA_HOME 是常态，这条提示在大多数机器上都是噪音。
 	for _, n := range f.Notes {
 		if strings.Contains(n, "java") {
-			found = true
+			t.Errorf("没有 java 时不该再出提示，实际 %v", f.Notes)
 		}
-	}
-	if !found {
-		t.Errorf("没有 java 时该给条提醒，实际 %v", f.Notes)
 	}
 }
 

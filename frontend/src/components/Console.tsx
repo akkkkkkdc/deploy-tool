@@ -333,6 +333,8 @@ export default function Console(p: Props) {
           </span>
         )}
         <span className="spacer" />
+        {/* 取消按钮 —— 用户点完部署最想找的就是它（以前定义了但从来没渲染过）。 */}
+        <CancelButton running={p.running} onCancel={p.onCancel} />
         {p.failure && !running && (
           <>
             <button

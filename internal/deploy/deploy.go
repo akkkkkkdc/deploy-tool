@@ -436,11 +436,8 @@ func Run(ctx context.Context, opt Options) Result {
 	//
 	// 采集只起一个远端进程（十几条命令塞在同一个脚本里）。
 	facts, portCheck, _ := CollectRemoteFacts(conn, scriptDir, app.ProbePort)
-	if facts.JavaVersion == "" {
-		// 提示不是错误 —— 很多部署脚本自己会 export JAVA_HOME，
-		// 那时候 java 根本不需要在 PATH 里。
-		logf("info", "  提示：远端 PATH 里没有 java 命令；若启动脚本里已设置 JAVA_HOME 可忽略这一条")
-	}
+	// 「远端 PATH 里没有 java」这条提示去掉了（用户 12-08）——
+	// 启动脚本里自己 export JAVA_HOME 是常态，这条在大多数机器上都是噪音。
 	if facts.DiskTotalMB > 0 {
 		mount := facts.DiskMount
 		if mount == "" {

@@ -1533,6 +1533,95 @@ mark.hit {
   margin-left: 4px;
 }
 
+/* 实况行：仪表组和刷新按钮排在同一行，窄了再换行。
+   （仪表组是块级 flex，不这么排的话刷新按钮会自己掉到第二行。） */
+.kv dd.kv-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.kv dd.kv-facts .meters {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kv dd.kv-facts .facts-refresh {
+  margin-left: 0;
+  flex: 0 0 auto;
+}
+
+.kv dd.kv-facts .facts-notes {
+  flex: 1 0 100%;
+}
+
+/* ── 小仪表（远端实况的图形化展示）───────────────────────────
+   用户 12-08 提的：「其他指标能不能用小的图形化展示」。
+   原来那一行全是文字（核数 / 负载 / 内存 / 磁盘 / Java 版本挤在一起），
+   看不出哪个高哪个低；现在每个指标一条小横条，扫一眼就知道内存快满了。 */
+
+.meters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+}
+
+.meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.meter-label {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  flex: 0 0 auto;
+}
+
+.meter-track {
+  display: inline-block;
+  width: 56px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+
+.meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--ok);
+}
+
+.meter-warn .meter-fill {
+  background: var(--warn);
+}
+
+.meter-danger .meter-fill {
+  background: var(--err);
+}
+
+.meter-val {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.meter-java {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+/* 分支不一致的提示 —— 打错分支上线是很疼的事，得显眼。 */
+.branch-warn {
+  color: var(--warn-text);
+}
+
 .btn-block {
   width: 100%;
 }

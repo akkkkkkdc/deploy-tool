@@ -536,13 +536,39 @@ export default function App() {
   }
 
   /**
+   * 取消正在进行的部署。
+   *
+   * 后端 CancelDeploy 只是把 context 取消掉 —— 正在跑的 maven / ssh 会自己收摊。
+   * **取消不等于回滚**：线上 jar 已经换掉的话，后端会单独提示一句
+   * 「jar 已经被换成了新版」，让用户自己决定要不要去回滚。
+   */
+  const cancelDeploy = () => {
+    API.cancelDeploy()
+      .then(() => setStatus('正在取消…'))
+      .catch((e) => setStatus(errText(e)))
+  }
+
+  /**
+   * 「部署此应用」这一项。
+   *
+   * 单独拎出来，是因为**右键菜单和下拉菜单不一样**（用户 12-08 定的）：
+   *   - 右键菜单：只留「部署此应用」—— 只上传 / 只重启 / 回滚这些是
+   *     偶尔才用的高级操作，摆在右键里反而把「部署」挤到下面去；
+   *   - 部署按钮旁边的下拉：五项全留（用户自己点开下拉去挑）。
+   */
+  const deployItem = (a: AppItem): MenuItem => ({
+    label: '部署此应用',
+    icon: <IconRocket size={13} />,
+    onClick: () => void doDeploy(a),
+  })
+
+  /**
    * 四种部署方式。
    *
-   * 右键菜单和「部署」按钮旁边的下拉箭头用的是**同一份** ——
-   * 两处文案不一样的话，用户点哪个都要重新想一遍这是不是同一个东西。
+   * 「部署」按钮旁边的下拉箭头用的就是这份。
    */
   const deployModeItems = (a: AppItem): MenuItem[] => [
-    { label: '部署此应用', icon: <IconRocket size={13} />, onClick: () => void doDeploy(a) },
+    deployItem(a),
     {
       label: '只上传现有 jar（跳过打包）',
       icon: <IconLayers size={13} />,
@@ -754,8 +780,10 @@ export default function App() {
       })
     } else {
       const a = apps.find((v) => v.id === sel.id)
-      // 前四项和「部署」按钮旁边的下拉菜单完全一致 —— 同一份 deployModeItems。
-      if (a) items.push(...deployModeItems(a))
+      // 右键菜单只给「部署此应用」这一项（用户 12-08 定的）。
+      // 只上传 / 只重启 / 回滚这些留给「部署」按钮旁边的下拉 ——
+      // 右键是"最快的路"，菜单里塞五个反而让人找不到部署。
+      if (a) items.push(deployItem(a))
       items.push({
         label: '编辑应用',
         icon: <IconPackage size={13} />,
@@ -987,6 +1015,7 @@ export default function App() {
             onDeployMenu={(app, x, y) =>
               setMenu({ x, y, items: deployModeItems(app), align: 'right' })
             }
+            onCancel={cancelDeploy}
             onReveal={(p) =>
               API.revealPath(p)
                 .then(() => notify(`已在文件资源管理器中打开：${p}`, 'ok'))
@@ -1028,11 +1057,7 @@ export default function App() {
                 })
                 .catch((e) => notify(`导出失败：${errText(e)}`, 'err'))
             }}
-            onCancel={() =>
-              API.cancelDeploy()
-                .then(() => setStatus('正在取消…'))
-                .catch((e) => setStatus(errText(e)))
-            }
+            onCancel={cancelDeploy}
             onDeploy={() => selectedApp && doDeploy(selectedApp)}
           />
         </main>
