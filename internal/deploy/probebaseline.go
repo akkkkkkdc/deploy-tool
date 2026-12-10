@@ -132,6 +132,14 @@ func CaptureAppBaseline(ctx context.Context, conn *sshx.Conn, dir, jarName strin
 	if err != nil && strings.TrimSpace(raw) == "" {
 		return out, err
 	}
+	return parseBaselineOutput(raw), nil
+}
+
+// parseBaselineOutput 解析基线脚本的输出。
+//
+// 每一行是：进程号 + 它占着的监听端口（空格分隔，可能为空）。
+func parseBaselineOutput(raw string) []BaselineApp {
+	out := []BaselineApp{}
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "__BASE__") {
@@ -155,16 +163,7 @@ func CaptureAppBaseline(ctx context.Context, conn *sshx.Conn, dir, jarName strin
 		}
 		out = append(out, item)
 	}
-	return out, nil
-}
-
-// portsText 把端口列表写成 "8080, 8443"。
-func portsText(ports []int) string {
-	out := make([]string, 0, len(ports))
-	for _, p := range ports {
-		out = append(out, strconv.Itoa(p))
-	}
-	return strings.Join(out, ", ")
+	return out
 }
 
 // pidsText 把进程号列表写成 "31001, 129360"。

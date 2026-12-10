@@ -413,6 +413,9 @@ func (s *Store) ImportConfig(c Config) (ImportResult, error) {
 			MavenSkipTestCompile: c.Settings.MavenSkipTestCompile,
 			MavenOffline:         c.Settings.MavenOffline,
 			MavenParallel:        c.Settings.MavenParallel,
+			// 打包方式是**本机自己的偏好**，不跟着配置文件走 ——
+			// 不然导入一次就把「就地打包」悄悄变成「临时副本」了。
+			BuildInPlace: local.BuildInPlace,
 		}
 		if err := s.SaveSettings(incoming); err != nil {
 			res.Warnings = append(res.Warnings, "导入全局设置时出错："+err.Error())

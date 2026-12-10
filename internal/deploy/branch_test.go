@@ -67,7 +67,7 @@ func TestResolveBuildDirSameBranch(t *testing.T) {
 		logs = append(logs, level+": "+format)
 	}
 
-	got, cleanup, err := resolveBuildDir(store.App{Branch: "main"}, dir, logf)
+	got, cleanup, err := resolveBuildDir(store.App{Branch: "main"}, dir, false, logf)
 	if err != nil {
 		t.Fatalf("不该报错：%v", err)
 	}
@@ -94,7 +94,7 @@ func TestResolveBuildDirOtherBranch(t *testing.T) {
 		logs = append(logs, level+": "+format)
 	}
 
-	got, cleanup, err := resolveBuildDir(store.App{Branch: "feature"}, dir, logf)
+	got, cleanup, err := resolveBuildDir(store.App{Branch: "feature"}, dir, false, logf)
 	if err != nil {
 		t.Fatalf("不该报错：%v", err)
 	}
@@ -126,7 +126,7 @@ func TestFindJarInExportedBranch(t *testing.T) {
 	dir := newBranchRepo(t)
 	logf := func(level, format string, a ...any) {}
 
-	buildDir, cleanup, err := resolveBuildDir(store.App{Branch: "feature"}, dir, logf)
+	buildDir, cleanup, err := resolveBuildDir(store.App{Branch: "feature"}, dir, false, logf)
 	if err != nil {
 		t.Fatalf("不该报错：%v", err)
 	}
@@ -162,7 +162,7 @@ func TestResolveBuildDirNoBranch(t *testing.T) {
 	dir := newBranchRepo(t)
 	logf := func(level, format string, a ...any) {}
 
-	got, cleanup, err := resolveBuildDir(store.App{}, dir, logf)
+	got, cleanup, err := resolveBuildDir(store.App{}, dir, false, logf)
 	if err != nil {
 		t.Fatalf("不该报错：%v", err)
 	}
@@ -183,7 +183,7 @@ func TestResolveBuildDirNotARepo(t *testing.T) {
 		logs = append(logs, level+": "+format)
 	}
 
-	got, cleanup, err := resolveBuildDir(store.App{Branch: "main"}, dir, logf)
+	got, cleanup, err := resolveBuildDir(store.App{Branch: "main"}, dir, false, logf)
 	if err != nil {
 		t.Fatalf("不是仓库不该报错：%v", err)
 	}
@@ -202,7 +202,7 @@ func TestResolveBuildDirMissingBranch(t *testing.T) {
 	dir := newBranchRepo(t)
 	logf := func(level, format string, a ...any) {}
 
-	_, cleanup, err := resolveBuildDir(store.App{Branch: "no-such-branch"}, dir, logf)
+	_, cleanup, err := resolveBuildDir(store.App{Branch: "no-such-branch"}, dir, false, logf)
 	if cleanup != nil {
 		cleanup()
 	}
@@ -223,7 +223,7 @@ func TestPlanBranchBuild(t *testing.T) {
 	dir := newBranchRepo(t) // 当前在 main，还有个 feature 分支
 
 	// 没指定分支 —— 复制工作目录
-	p := planBranchBuild(store.App{}, dir)
+	p := planBranchBuild(store.App{}, dir, false)
 	if p.NeedExport {
 		t.Error("没指定分支就不该导分支副本")
 	}
@@ -232,7 +232,7 @@ func TestPlanBranchBuild(t *testing.T) {
 	}
 
 	// 就是当前分支 —— 复制工作目录（带上你本地没提交的改动）
-	p = planBranchBuild(store.App{Branch: "main"}, dir)
+	p = planBranchBuild(store.App{Branch: "main"}, dir, false)
 	if p.NeedExport {
 		t.Error("同分支不该导分支副本")
 	}
@@ -247,7 +247,7 @@ func TestPlanBranchBuild(t *testing.T) {
 	}
 
 	// 别的分支 —— 导出分支副本
-	p = planBranchBuild(store.App{Branch: "feature"}, dir)
+	p = planBranchBuild(store.App{Branch: "feature"}, dir, false)
 	if !p.NeedExport {
 		t.Error("跨分支应当导副本")
 	}
@@ -259,7 +259,7 @@ func TestPlanBranchBuild(t *testing.T) {
 	}
 
 	// 不是仓库 —— 复制工作目录，不拦人
-	p = planBranchBuild(store.App{Branch: "feature"}, t.TempDir())
+	p = planBranchBuild(store.App{Branch: "feature"}, t.TempDir(), false)
 	if p.NeedExport {
 		t.Error("不是仓库不该导副本")
 	}
@@ -268,5 +268,80 @@ func TestPlanBranchBuild(t *testing.T) {
 	}
 	if p.Warn == "" {
 		t.Error("读不到分支应当给一句警告")
+	}
+}
+
+// TestPlanBranchBuildInPlace 就地打包（默认）—— 没指定分支 / 当前分支
+// 都不复制工作目录，直接在原地打。
+func TestPlanBranchBuildInPlace(t *testing.T) {
+	dir := newBranchRepo(t) // 当前在 main，还有个 feature 分支
+
+	// 没指定分支 —— 就地打包
+	p := planBranchBuild(store.App{}, dir, true)
+	if p.NeedExport || p.NeedCopy {
+		t.Error("就地打包不该复制也不该导分支副本")
+	}
+	if !strings.Contains(p.Reason, "直接在当前工作目录打包") {
+		t.Errorf("说明里应当说清是就地打包：%q", p.Reason)
+	}
+
+	// 就是当前分支 —— 还是就地打包
+	p = planBranchBuild(store.App{Branch: "main"}, dir, true)
+	if p.NeedExport || p.NeedCopy {
+		t.Error("就地打包 + 当前分支不该复制也不该导副本")
+	}
+	if p.Reason == "" {
+		t.Error("也该有一句说明")
+	}
+
+	// 跨分支 —— 两种模式都得导出（否则打出来的是当前分支的包）
+	p = planBranchBuild(store.App{Branch: "feature"}, dir, true)
+	if !p.NeedExport {
+		t.Error("跨分支必须导副本，就地打包也不行")
+	}
+	if p.NeedCopy {
+		t.Error("跨分支不该再复制工作目录")
+	}
+}
+
+// TestResolveBuildDirInPlace 就地打包时 Maven 就跑在用户的工作目录里 ——
+// 不复制几百 MB，省掉复制的时间（用户 12-10 的要求）。
+func TestResolveBuildDirInPlace(t *testing.T) {
+	dir := newBranchRepo(t)
+	logf := func(level, format string, a ...any) {}
+
+	got, cleanup, err := resolveBuildDir(store.App{}, dir, true, logf)
+	if err != nil {
+		t.Fatalf("不该报错：%v", err)
+	}
+	defer cleanup()
+	if got != dir {
+		t.Fatalf("就地打包应当就在工作目录里跑，实际 %q", got)
+	}
+	// 工作目录原样不动（未提交的改动当然还在）
+	if _, err := os.Stat(filepath.Join(dir, "wip.txt")); err != nil {
+		t.Fatalf("用户的未提交文件不该被动：%v", err)
+	}
+}
+
+// TestResolveBuildDirInPlaceOtherBranch 就地打包 + 跨分支 —— 仍然导出副本。
+func TestResolveBuildDirInPlaceOtherBranch(t *testing.T) {
+	dir := newBranchRepo(t)
+	logf := func(level, format string, a ...any) {}
+
+	got, cleanup, err := resolveBuildDir(store.App{Branch: "feature"}, dir, true, logf)
+	if err != nil {
+		t.Fatalf("不该报错：%v", err)
+	}
+	defer cleanup()
+	if got == dir {
+		t.Fatal("跨分支不能在工作目录里打包")
+	}
+	b, err := os.ReadFile(filepath.Join(got, "version.txt"))
+	if err != nil {
+		t.Fatalf("导出的目录里没有 version.txt：%v", err)
+	}
+	if strings.TrimSpace(string(b)) != "2" {
+		t.Fatalf("导出内容应当是 feature 的 version=2，实际 %q", b)
 	}
 }

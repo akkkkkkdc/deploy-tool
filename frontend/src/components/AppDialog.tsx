@@ -100,13 +100,13 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
     if (!branchInfo?.isRepo) return ''
     const list = branchInfo.branches ?? []
     if (!list.length) {
-      return '这个仓库还没有任何提交，没法按分支打包 —— 将直接用当前工作目录的副本打包。'
+      return '这个仓库还没有任何提交，没法按分支打包 —— 将用当前工作目录打包。'
     }
     if (!branch) {
-      return '不指定分支：把当前工作目录复制一份再打包（含你本地的未提交改动，你的目录一点不动）。'
+      return '不指定分支：用当前工作目录打包（含你本地的未提交改动）。'
     }
     if (branch === branchInfo.current) {
-      return '当前就在这个分支上：把当前工作目录复制一份再打包（含你本地的未提交改动，你的目录一点不动）。'
+      return '当前就在这个分支上：用当前工作目录打包（含你本地的未提交改动）。'
     }
     return `先把「${branch}」的已提交内容导出到临时目录再打包 —— 你的工作目录（${branchInfo.current} 分支、未提交改动）完全不受影响。`
   })()
@@ -343,7 +343,7 @@ export default function AppDialog({ app, servers, presetServerId, onClose, onSav
                 readOnly
               />
               <span className="hint">
-                {branchInfo.message || '该目录不是 Git 仓库，将直接用当前工作目录的副本打包。'}
+                {branchInfo.message || '该目录不是 Git 仓库，将用当前工作目录打包。'}
               </span>
             </div>
           )}

@@ -34,7 +34,7 @@ func TestE2ECrossBranchMavenBuild(t *testing.T) {
 	dir := newMavenRepo(t)
 	logf := func(level, format string, a ...any) {}
 
-	buildDir, cleanup, err := resolveBuildDir(store.App{Branch: "feature"}, dir, logf)
+	buildDir, cleanup, err := resolveBuildDir(store.App{Branch: "feature"}, dir, false, logf)
 	if err != nil {
 		t.Fatalf("不该报错：%v", err)
 	}

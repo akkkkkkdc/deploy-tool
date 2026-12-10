@@ -146,6 +146,15 @@ export interface Settings {
    * 用户主动取消时**不会**回滚 —— 取消的意思是"别碰这台机器"。
    */
   autoRollback: boolean
+  /**
+   * 就地打包：直接在项目目录里跑 Maven，不复制临时副本（默认开）。
+   *
+   * 关掉就退回旧行为：把工作目录复制到临时副本再打包 ——
+   * 好处是不跟 IDE 抢同一个 target/。
+   *
+   * 跨分支打包（选了别的分支）不受这个开关影响。
+   */
+  buildInPlace: boolean
 }
 
 export interface HistoryItem {

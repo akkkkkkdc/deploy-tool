@@ -7,6 +7,26 @@ import (
 	"deploytool/internal/secrets"
 )
 
+// TestBuildInPlaceDefault 打包方式默认是「就地打包」。
+//
+// 用户 12-10 的原话：「我就用的本地分支……这不是浪费时间吗，直接打包啊干嘛要复制」。
+// 老库里没有 build_in_place 这个键 —— 读不到时要退回默认值 true，
+// 不能一律当 false（那会让「就地打包」悄悄失效，又变回复制工作目录）。
+func TestBuildInPlaceDefault(t *testing.T) {
+	s := openTestStore(t)
+
+	if !s.GetSettings().BuildInPlace {
+		t.Fatal("默认应当是就地打包（不复制工作目录）")
+	}
+
+	if err := s.SaveSettings(Settings{BuildInPlace: false}); err != nil {
+		t.Fatalf("保存失败: %v", err)
+	}
+	if s.GetSettings().BuildInPlace {
+		t.Fatal("关掉之后应当读回 false（退回临时副本）")
+	}
+}
+
 // TestMavenRealmEncryptedAtRest maven 私服账号密码不能明文落库。
 func TestMavenRealmEncryptedAtRest(t *testing.T) {
 	s := openTestStore(t)

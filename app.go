@@ -281,11 +281,11 @@ func branchCheckFor(projectPath, selected string) BranchCheck {
 		// 没指定分支 —— 没什么可核对的，直接发。
 		switch {
 		case cur != "":
-			ch.Message = "未指定部署分支，将直接用当前工作目录（" + cur + " 分支）打包。"
+			ch.Message = "未指定部署分支，将用当前工作目录（" + cur + " 分支）打包。"
 		case err != nil:
-			ch.Message = "未指定部署分支，将直接用当前工作目录打包（读不到本地分支：" + err.Error() + "）。"
+			ch.Message = "未指定部署分支，将用当前工作目录打包（读不到本地分支：" + err.Error() + "）。"
 		default:
-			ch.Message = "未指定部署分支，将直接用当前工作目录打包。"
+			ch.Message = "未指定部署分支，将用当前工作目录打包。"
 		}
 		return ch
 	}
@@ -295,7 +295,7 @@ func branchCheckFor(projectPath, selected string) BranchCheck {
 		return ch
 	}
 	if cur == selected {
-		ch.Message = "本地就在「" + selected + "」分支上，将直接用当前工作目录打包。"
+		ch.Message = "本地就在「" + selected + "」分支上，将用当前工作目录打包。"
 		return ch
 	}
 	ch.Differs = true

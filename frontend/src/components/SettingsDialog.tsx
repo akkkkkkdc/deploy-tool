@@ -23,6 +23,7 @@ export default function SettingsDialog({ onClose, onSaved, onImported }: Props) 
     mavenOffline: false,
     mavenParallel: false,
     autoRollback: false,
+    buildInPlace: true,
   })
   const [keys, setKeys] = useState<HostKey[]>([])
   const [err, setErr] = useState('')
@@ -189,6 +190,29 @@ export default function SettingsDialog({ onClose, onSaved, onImported }: Props) 
           <div className="hint" style={{ marginBottom: 8 }}>
             打包是整个部署里最慢的一步。默认保持「每次全量 clean」，
             下面几项按需打开能明显提速，但各有各的适用前提。
+          </div>
+
+          <div className="field">
+            <label className="check-row" htmlFor="mv-inplace">
+              <input
+                id="mv-inplace"
+                type="checkbox"
+                checked={s.buildInPlace}
+                onChange={(e) => setSettings({ ...s, buildInPlace: e.target.checked })}
+              />
+              <span>就地打包（不复制工作目录）</span>
+            </label>
+            <span className="hint">
+              默认开：直接在项目目录里跑 Maven，不复制一份临时副本 ——
+              省掉复制几百 MB 的时间，打出来的包跟复制后一模一样
+              （含你本地还没提交的改动）。
+              <br />
+              关掉就退回「复制到临时副本再打包」：不碰你的工作目录，
+              不会跟 IDE 抢同一个 target/、也不会把 IDE 刚编出来的 class clean 掉。
+              <br />
+              选了别的分支时两种都一样 —— 那时候必须导出到临时目录，
+              否则打出来的是当前分支的包。
+            </span>
           </div>
 
           <div className="field">

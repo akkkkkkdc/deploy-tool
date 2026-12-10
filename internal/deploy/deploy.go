@@ -285,7 +285,7 @@ func Run(ctx context.Context, opt Options) Result {
 	// 「步骤总数」：跨分支打包比同分支多一步。
 	plan := branchPlan{}
 	if needsBuild {
-		plan = planBranchBuild(app, projectPath)
+		plan = planBranchBuild(app, projectPath, opt.Settings.BuildInPlace)
 		if plan.NeedExport || plan.NeedCopy {
 			totalSteps++
 		}
@@ -317,9 +317,10 @@ func Run(ctx context.Context, opt Options) Result {
 	// 除了白占一条连接，还会在「准备上传」时莫名其妙报错。
 	// buildPath 是 Maven 实际打包的目录，也是打完 jar 后去哪儿找 jar 的地方。
 	//
-	// **一律是临时副本**：不选分支/选的就是当前分支/不是仓库 → 复制当前工作目录；
-	// 选了别的分支 → 导出该分支的已提交内容。
-	// 用户自己的工作目录一点不动，也不会跟 IDE 抢同一个 target/（见 resolveBuildDir）。
+	// 默认是**就地打包**：不选分支/选的就是当前分支/不是仓库 → 直接在工作目录里跑；
+	// 选了别的分支 → 导出该分支的已提交内容到临时目录。
+	// 设置里关掉「就地打包」就退回旧行为（复制工作目录到临时副本），
+	// 好处是不跟 IDE 抢同一个 target/。
 	buildPath := projectPath
 
 	if needsBuild {
@@ -368,6 +369,10 @@ func Run(ctx context.Context, opt Options) Result {
 				"打包在副本里做，你的 target/ 不会被清掉，也不跟 IDE 抢同一个目录")
 		} else {
 			logBranchPlan(plan, logf)
+			// 就地打包：说清楚它会动你的 target/ —— 不然用户发现 IDE 里的
+			// class 没了会以为工具把工程搞坏了。
+			logf("info", "  打包在你自己的工作目录里做：target/ 会被重新生成"+
+				"（IDE 开着的话会看到它重新编译一遍）")
 		}
 
 		progress(12, PhaseMaven)
@@ -732,12 +737,14 @@ func Run(ctx context.Context, opt Options) Result {
 		} else if len(base) > 0 {
 			baseline = baselinePIDs(base)
 			logf("info", "  部署前已经有 %d 个同名进程在跑（PID %s）", len(base), pidsText(baseline))
-			for _, b := range base {
-				if len(b.Ports) > 0 {
-					logf("warn", "    注意：PID %d 正在占用端口 %s —— 启动脚本必须先把它停掉，"+
-						"否则新实例绑不上这个端口、起来就会退", b.PID, portsText(b.Ports))
-				}
-			}
+			// 这里**不再**逐个提示「PID xxx 正在占用端口 …，启动脚本必须先把它停掉」
+			// （用户 12-10：那句提示会误导 —— 一台服务器上可能同时跑着同一个项目的
+			// 多个分支，那些 PID 根本不该停，用户分不清就不敢动）。
+			//
+			// 端口到底被谁占着，探活时会给结论：
+			// 占着的是部署前就存在的旧进程 → 判失败并说明；
+			// 是别的程序 → 判失败并说明。
+			// 基线本身仍然记着（探活靠它分新旧进程），只是不再啰嗦。
 		}
 	}
 
@@ -1018,10 +1025,25 @@ type branchPlan struct {
 
 // planBranchBuild 判断这次打包要在哪儿做。
 //
-// 只判断，不准备。任何读不到的情况都退回「复制工作目录」，绝不拦着用户部署。
-func planBranchBuild(app store.App, projectPath string) branchPlan {
+// 只判断，不准备。任何读不到的情况都退回「直接在当前工作目录打包」，绝不拦着用户部署。
+//
+// inPlace 为 true（设置里的「就地打包」，默认）：没指定分支 / 选的就是当前分支 /
+// 不是 Git 仓库 → **直接在用户的工作目录里打包**，不复制临时副本。
+// 用户 12-10 的原话：「我就用的本地分支……这不是浪费时间吗，直接打包啊干嘛要复制」。
+//
+// inPlace 为 false（设置里的「临时副本」）：复制当前工作目录到临时副本再打包 ——
+// 好处是**不碰用户的工作目录**（不跟 IDE 抢同一个 target/，
+// 也不会把 IDE 刚编出来的 class clean 掉）。
+//
+// **跨分支两种模式都一样**：选了别的分支就必须导出到临时目录，
+// 否则打出来的是当前分支的包 —— 那就不是用户要的东西了。
+func planBranchBuild(app store.App, projectPath string, inPlace bool) branchPlan {
 	p := branchPlan{Target: strings.TrimSpace(app.Branch)}
 	if p.Target == "" {
+		if inPlace {
+			p.Reason = "未指定部署分支，直接在当前工作目录打包（含你本地没提交的改动）。"
+			return p
+		}
 		p.Reason = "未指定部署分支，复制当前工作目录到临时副本后打包（含你本地没提交的改动）。"
 		p.NeedCopy = true
 		return p
@@ -1029,15 +1051,23 @@ func planBranchBuild(app store.App, projectPath string) branchPlan {
 	cur, err := gitx.CurrentBranch(projectPath)
 	if err != nil {
 		// 不是仓库 / 没装 git —— 选不了分支而已，不该拦人。
-		// 这时打的是**当前工作目录的副本**，不是目标分支 —— 说明里要说清楚，
+		// 这时打的是**当前工作目录的内容**，不是目标分支 —— 说明里要说清楚，
 		// 否则用户会以为「我明明选了分支」。
-		p.Warn = fmt.Sprintf("读不到分支信息（%v），改用当前工作目录的副本打包", err)
+		p.Warn = fmt.Sprintf("读不到分支信息（%v），改用当前工作目录的内容打包", err)
+		if inPlace {
+			p.Reason = "读不到分支信息，直接在当前工作目录打包（这次**不会**按「" + p.Target + "」分支打包）。"
+			return p
+		}
 		p.Reason = "读不到分支信息，复制当前工作目录到临时副本后打包（这次**不会**按「" + p.Target + "」分支打包）。"
 		p.NeedCopy = true
 		return p
 	}
 	p.Current = cur
 	if cur == p.Target {
+		if inPlace {
+			p.Reason = "本地就在「" + p.Target + "」分支上，直接在当前工作目录打包（含你本地没提交的改动）。"
+			return p
+		}
 		p.Reason = "本地就在「" + p.Target + "」分支上，复制当前工作目录到临时副本后打包（含你本地没提交的改动）。"
 		p.NeedCopy = true
 		return p
@@ -1087,18 +1117,19 @@ func applyBranchPlan(projectPath string, plan branchPlan, logf func(level, forma
 
 // resolveBuildDir 决定 Maven 在哪个目录里跑，返回该目录与清理函数。
 //
-// **一律在临时副本里编译**，用户的工作目录一点没动：
-// 不切分支、不 stash、不碰 .git，正在改的东西原样保留，
-// 也不会跟 IDE 抢同一个 target/（默认的全量构建会先 clean 掉 target/）。
+// inPlace 为 true（默认）：没指定分支 / 选的就是当前分支 / 不是 Git 仓库时
+// **就在用户自己的工作目录里跑** —— 不复制临时副本，省掉复制几百 MB 的时间，
+// 产物跟以前完全一样（含你本地没提交的改动）。
 //
-// 两种副本：
-//   - 指定的分支跟当前分支**不一样** → git archive 导出该分支的已提交内容。
-//     这正是用户问的那个场景：「本地在 B 分支改东西，程序里选了 A 分支，
-//     能不能打出 A 分支的 jar？」—— 能，而且不用先把本地切过去。
-//   - 没指定分支 / 选的就是当前分支 / 不是 Git 仓库 → 复制当前工作目录
-//     （**含你本地没提交的改动**，跟以前就地打包的产物一样）。
-func resolveBuildDir(app store.App, projectPath string, logf func(level, format string, a ...any)) (string, func(), error) {
-	plan := planBranchBuild(app, projectPath)
+// inPlace 为 false：把当前工作目录复制到临时副本再打包 ——
+// 好处是**不碰用户的工作目录**：不切分支、不 stash、不碰 .git，
+// 正在改的东西原样保留，也不会跟 IDE 抢同一个 target/（默认的全量构建会先 clean 掉 target/）。
+//
+// 跨分支（选了别的分支）两种模式都一样：git archive 导出该分支的已提交内容。
+// 这正是用户问的那个场景：「本地在 B 分支改东西，程序里选了 A 分支，
+// 能不能打出 A 分支的 jar？」—— 能，而且不用先把本地切过去。
+func resolveBuildDir(app store.App, projectPath string, inPlace bool, logf func(level, format string, a ...any)) (string, func(), error) {
+	plan := planBranchBuild(app, projectPath, inPlace)
 	logBranchPlan(plan, logf)
 	return applyBranchPlan(projectPath, plan, logf)
 }

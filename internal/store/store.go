@@ -139,6 +139,19 @@ type Settings struct {
 	// **默认关是有意的**：这个开关一动就改线上 jar 并重启进程，
 	// 必须由用户自己决定要不要。打开之后的语义见 internal/deploy/autorollback.go。
 	AutoRollback bool `json:"autoRollback"`
+
+	// BuildInPlace 打包时是不是**就地**在用户的工作目录里跑 Maven（默认开）。
+	//
+	// 用户 12-10 明确要求：用的是本地分支就别再复制一份工作目录 ——
+	// 复制一遍几百 MB纯属浪费时间，而且产物跟就地打包完全一样。
+	//
+	// 关掉它就回到旧行为：把工作目录复制到临时副本再打包，
+	// 好处是**不碰用户的工作目录**（不会跟 IDE 抢同一个 target/，
+	// 也不会把 IDE 刚编出来的 class clean 掉）。
+	//
+	// 跨分支打包（选了别的分支）不受这个开关影响 ——
+	// 那种情况必须导出到临时目录，否则打出来的是当前分支的包。
+	BuildInPlace bool `json:"buildInPlace"`
 }
 
 // mavenDefaults Maven 构建开关的默认值。
@@ -151,6 +164,25 @@ var mavenDefaults = map[string]bool{
 	"maven_skip_test_compile": false,
 	"maven_offline":           false,
 	"maven_parallel":          false,
+}
+
+// buildDefaults 打包方式的默认值。
+//
+// 默认 true = 就地打包 —— 用户 12-10 的原话：
+// 「我就用的本地分支……这不是浪费时间吗，直接打包啊干嘛要复制」。
+var buildDefaults = map[string]bool{
+	"build_in_place": true,
+}
+
+// boolDefault 某个布尔开关的默认值（读不到键时用它）。
+func boolDefault(key string) bool {
+	if v, ok := mavenDefaults[key]; ok {
+		return v
+	}
+	if v, ok := buildDefaults[key]; ok {
+		return v
+	}
+	return false
 }
 
 // HistoryItem 一条部署历史。
@@ -853,11 +885,11 @@ func (s *Store) GetSettings() Settings {
 		_ = s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, k).Scan(&v)
 		return v
 	}
-	// getBool 读一个布尔开关；键不存在或值不合法时退回 mavenDefaults 里的默认值。
+	// getBool 读一个布尔开关；键不存在或值不合法时退回默认值。
 	getBool := func(k string) bool {
 		var v string
 		if err := s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, k).Scan(&v); err != nil {
-			return mavenDefaults[k]
+			return boolDefault(k)
 		}
 		switch strings.ToLower(strings.TrimSpace(v)) {
 		case "1", "true", "yes", "on":
@@ -865,7 +897,7 @@ func (s *Store) GetSettings() Settings {
 		case "0", "false", "no", "off":
 			return false
 		default:
-			return mavenDefaults[k]
+			return boolDefault(k)
 		}
 	}
 	return Settings{
@@ -879,6 +911,7 @@ func (s *Store) GetSettings() Settings {
 		MavenOffline:         getBool("maven_offline"),
 		MavenParallel:        getBool("maven_parallel"),
 		AutoRollback:         getBool("auto_rollback"),
+		BuildInPlace:         getBool("build_in_place"),
 	}
 }
 
@@ -957,6 +990,7 @@ func (s *Store) SaveSettings(v Settings) error {
 		"maven_offline":           boolStr(v.MavenOffline),
 		"maven_parallel":          boolStr(v.MavenParallel),
 		"auto_rollback":           boolStr(v.AutoRollback),
+		"build_in_place":          boolStr(v.BuildInPlace),
 	}
 	for k, val := range pairs {
 		if _, err := s.db.Exec(`INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)`, k, val); err != nil {

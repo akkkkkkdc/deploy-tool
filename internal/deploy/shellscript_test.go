@@ -58,6 +58,10 @@ func TestShellScriptsParse(t *testing.T) {
 		"archive": archiveScript("app.jar"),
 		"restore": restoreScript("app.jar", "app.jar.1700000000"),
 		"facts":   remoteFactsScript("/tmp", 8080),
+		// 默认启动命令里有一段「只停本部署目录的旧进程」的逻辑，
+		// 基线扫描里有一段「认工作目录」的逻辑 —— 拼错了只有真跑才知道。
+		"defaultstart": defaultStartCmd("/opt/app", "demo.jar"),
+		"baseline":     baselineScript("/opt/app", "demo.jar"),
 	}
 	for name, script := range cases {
 		t.Run(name, func(t *testing.T) {

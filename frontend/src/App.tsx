@@ -89,6 +89,7 @@ export default function App() {
     mavenOffline: false,
     mavenParallel: false,
     autoRollback: false,
+    buildInPlace: true,
   })
   // 状态栏右下角只显示"上一次部署了什么"，不需要整张历史表。
   const [lastHistory, setLastHistory] = useState<HistoryItem | null>(null)
