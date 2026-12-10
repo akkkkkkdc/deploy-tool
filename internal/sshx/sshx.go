@@ -3,6 +3,7 @@ package sshx
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
@@ -339,7 +340,23 @@ func (c *Conn) RemoveFile(remotePath string) error {
 }
 
 // ExecCapture 执行一条命令并返回标准输出。
+//
+// 不带 ctx、没有超时 —— 只给「后台跑、不需要被取消」的地方用。
+// 部署链路上的命令一律走 ExecCaptureCtx。
 func (c *Conn) ExecCapture(cmd string) (string, error) {
+	return c.ExecCaptureCtx(context.Background(), cmd, 0)
+}
+
+// ExecCaptureCtx 执行一条命令并返回标准输出。
+//
+// ctx 取消或超过 timeout 时立刻中断远端会话（不等远端自己结束）。
+//
+// 为什么要有它：以前所有远端调用都没有 ctx 也没有超时 ——
+// 远端命令卡住（网络半开、脚本前台不返回）时，界面上点「取消」没反应，
+// 只能等 TCP 层自己超时，可能好几分钟。
+//
+// timeout 传 0 表示不设墙钟超时（只受 ctx 控制）。
+func (c *Conn) ExecCaptureCtx(ctx context.Context, cmd string, timeout time.Duration) (string, error) {
 	session, err := c.client.NewSession()
 	if err != nil {
 		return "", err
@@ -348,7 +365,7 @@ func (c *Conn) ExecCapture(cmd string) (string, error) {
 	var out, errBuf bytes.Buffer
 	session.Stdout = &out
 	session.Stderr = &errBuf
-	if err := session.Run(cmd); err != nil {
+	if err := runSession(ctx, session, cmd, timeout); err != nil {
 		msg := strings.TrimSpace(errBuf.String())
 		if msg != "" {
 			return out.String(), fmt.Errorf("%s（%s）", err, msg)
@@ -360,6 +377,14 @@ func (c *Conn) ExecCapture(cmd string) (string, error) {
 
 // RunStream 执行命令并实时回调每一行输出。
 func (c *Conn) RunStream(cmd string, onLine func(string)) error {
+	return c.RunStreamCtx(context.Background(), cmd, onLine, 0)
+}
+
+// RunStreamCtx 执行命令并实时回调每一行输出。
+//
+// ctx 取消或超过 timeout 时立刻中断远端会话。
+// timeout 传 0 表示不设墙钟超时（只受 ctx 控制）—— 用户的启动脚本可能要跑很久。
+func (c *Conn) RunStreamCtx(ctx context.Context, cmd string, onLine func(string), timeout time.Duration) error {
 	session, err := c.client.NewSession()
 	if err != nil {
 		return err
@@ -369,7 +394,44 @@ func (c *Conn) RunStream(cmd string, onLine func(string)) error {
 	lw := &lineWriter{onLine: onLine}
 	session.Stdout = lw
 	session.Stderr = lw
-	return session.Run(cmd)
+	err = runSession(ctx, session, cmd, timeout)
+	// 远端最后一段输出可能没有换行符 —— 不 Flush 的话那一行会被静默丢掉。
+	lw.Flush()
+	return err
+}
+
+// runSession 跑一条远端命令，并在 ctx 取消 / 超时时把会话打断。
+//
+// 用 Start + Wait（而不是 Run）才能在命令还在跑的时候把会话关掉：
+// Run 会一直等到命令自己结束。
+func runSession(ctx context.Context, session *ssh.Session, cmd string, timeout time.Duration) error {
+	if err := session.Start(cmd); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- session.Wait() }()
+
+	var timeoutC <-chan time.Time
+	if timeout > 0 {
+		t := time.NewTimer(timeout)
+		defer t.Stop()
+		timeoutC = t.C
+	}
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		// 先要个终止信号，再关通道 —— 两者都做，SIGKILL 对忽略软信号的程序也管用。
+		_ = session.Signal(ssh.SIGKILL)
+		_ = session.Close()
+		<-done
+		return fmt.Errorf("远端命令已取消: %w", ctx.Err())
+	case <-timeoutC:
+		_ = session.Close()
+		<-done
+		return fmt.Errorf("远端命令超时（%s）", timeout)
+	}
 }
 
 // lineWriter 把任意切分的字节流还原成行。
@@ -394,8 +456,18 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 			w.onLine(line)
 		}
 	}
+	// 远端一直没吐换行符（把二进制内容当日志输出）时，缓冲会一直涨 ——
+	// 内存被吃光。超过上限就丢掉前面的，只留最后一段。
+	if len(w.buf) > maxLineBytes {
+		w.buf = w.buf[len(w.buf)-maxLineBytes:]
+	}
 	return len(p), nil
 }
+
+// maxLineBytes 单行缓冲上限（1 MB）。
+//
+// 正常的启动脚本输出每行都是几十字节；1 MB 一行意味着远端在吐二进制内容。
+const maxLineBytes = 1 << 20
 
 // Flush 输出缓冲区中剩余的半行。
 func (w *lineWriter) Flush() {

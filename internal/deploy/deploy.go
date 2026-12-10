@@ -16,6 +16,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -390,16 +391,29 @@ func Run(ctx context.Context, opt Options) Result {
 
 		scan := bufio.NewScanner(stdout)
 		scan.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		cancelled := false
 		for scan.Scan() {
 			if ctx.Err() != nil {
-				_ = cmd.Process.Kill()
-				return cancelDeploy()
+				cancelled = true
+				break
 			}
 			line := strings.TrimRight(scan.Text(), "\r")
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
 			logf("cmd", "  %s", line)
+		}
+		if cancelled {
+			// 取消时这三件事缺一不可：
+			//  1. 杀**整棵进程树** —— Maven 那条命令实际是 cmd.exe 拉起来的
+			//     java，只杀 cmd.exe 的话 java 会活下来继续吃 CPU，
+			//     而且还占着副本目录里的文件（Windows 上被占用的文件删不掉）；
+			//  2. 把管道剩下的内容抽干 —— 否则读协程永远阻塞在 scan 上面；
+			//  3. 一定要 Wait —— 不回收的话进程变僵尸，句柄也一直占着。
+			proc.KillTree(cmd)
+			_, _ = io.Copy(io.Discard, stdout)
+			_ = cmd.Wait()
+			return cancelDeploy()
 		}
 		waitErr := cmd.Wait()
 		if ctx.Err() != nil {
@@ -466,7 +480,7 @@ func Run(ctx context.Context, opt Options) Result {
 	// 而且**在上传之前就能看出来** —— 早一秒知道，少白等三分钟探活。
 	//
 	// 采集只起一个远端进程（十几条命令塞在同一个脚本里）。
-	facts, portCheck, _ := CollectRemoteFacts(conn, scriptDir, app.ProbePort)
+	facts, portCheck, _ := CollectRemoteFacts(ctx, conn, scriptDir, app.ProbePort)
 	// 「远端 PATH 里没有 java」这条提示去掉了（用户 12-08）——
 	// 启动脚本里自己 export JAVA_HOME 是常态，这条在大多数机器上都是噪音。
 	if facts.DiskTotalMB > 0 {
@@ -495,7 +509,7 @@ func Run(ctx context.Context, opt Options) Result {
 			return false, reason
 		}
 		logf("err", "  正在自动回滚到备份版本 %s ...", rollbackPolicy.BackupVersion)
-		if err := restoreRemoteJar(conn, scriptDir, jarBase, rollbackPolicy.BackupVersion); err != nil {
+		if err := restoreRemoteJar(ctx, conn, scriptDir, jarBase, rollbackPolicy.BackupVersion); err != nil {
 			return false, fmt.Sprintf("自动回滚失败：%v", err)
 		}
 		logf("ok", "  已把 %s 换回备份版本 %s", jarBase, rollbackPolicy.BackupVersion)
@@ -507,19 +521,19 @@ func Run(ctx context.Context, opt Options) Result {
 		var snap LogSnapshot
 		var rbBaseline []int
 		if app.ProbeEnabled {
-			snap = SnapshotRemoteLogs(conn, scriptDir, app.ProbeLog)
+			snap = SnapshotRemoteLogs(ctx, conn, scriptDir, app.ProbeLog)
 			// 同理，同名进程的基线也要在重启之前取 ——
 			// 否则回滚后探活会把"重启前就还活着的旧进程"当成本次启动的进程。
-			if base, berr := CaptureAppBaseline(conn, scriptDir, jarBase); berr == nil {
+			if base, berr := CaptureAppBaseline(ctx, conn, scriptDir, jarBase); berr == nil {
 				rbBaseline = baselinePIDs(base)
 			}
 		}
 		logf("info", "  正在用回滚后的版本重新启动 ...")
-		if err := conn.RunStream(startCmd, func(line string) {
+		if err := conn.RunStreamCtx(ctx, startCmd, func(line string) {
 			if strings.TrimSpace(line) != "" {
 				logf("cmd", "  %s", line)
 			}
-		}); err != nil {
+		}, 0); err != nil {
 			return true, fmt.Sprintf("已回滚，但重新启动失败：%v", err)
 		}
 		logf("ok", "  回滚后的版本已重新执行启动命令")
@@ -594,7 +608,7 @@ func Run(ctx context.Context, opt Options) Result {
 	switch {
 	case mode == ModeRollback:
 		progress(45, PhaseUpload)
-		if err := restoreRemoteJar(conn, scriptDir, jarBase, opt.RollbackVersion); err != nil {
+		if err := restoreRemoteJar(ctx, conn, scriptDir, jarBase, opt.RollbackVersion); err != nil {
 			return fail(log, progress, curPhase, "回滚失败：%v", err)
 		}
 		logf("ok", "[%d/%d] 已回滚到历史版本 %s", next(), totalSteps, opt.RollbackVersion)
@@ -607,7 +621,7 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 		// 覆盖之前先把远端现有的 jar 存一份进历史 —— 回滚全靠它。
 		// 存不上不影响部署继续，只是回滚时会少一个版本。
-		backup, err := archiveRemoteJar(conn, scriptDir, jarBase)
+		backup, err := archiveRemoteJar(ctx, conn, scriptDir, jarBase)
 		if err != nil {
 			logf("warn", "  备份远端旧 jar 失败（不影响部署继续，回滚会少一个版本）：%v", err)
 		} else if backup != "" {
@@ -675,7 +689,7 @@ func Run(ctx context.Context, opt Options) Result {
 	// 传输被截断（大小刚好对不上或文件损坏）根本发现不了。
 	// 现在分两层：SFTP stat 比精确字节数 + 远端算校验和跟本地比。
 	progress(75, PhaseVerify)
-	verifyOK := verifyRemoteJar(conn, remoteJar, uploaded, uploadedSize, log, next(), totalSteps)
+	verifyOK := verifyRemoteJar(ctx, conn, remoteJar, uploaded, uploadedSize, log, next(), totalSteps)
 	if !verifyOK && (mode == ModeFull || mode == ModeUpload) {
 		// 传坏了还接着启动是必然起不来 —— 停在这里。
 		// 自动回滚（如果开了）会把远端换回覆盖前的那一版。
@@ -712,7 +726,7 @@ func Run(ctx context.Context, opt Options) Result {
 	// 那时候端口确实在监听，但占着它的是老进程，不能算本次启动成功。
 	var baseline []int
 	if app.ProbeEnabled {
-		base, berr := CaptureAppBaseline(conn, scriptDir, jarBase)
+		base, berr := CaptureAppBaseline(ctx, conn, scriptDir, jarBase)
 		if berr != nil {
 			logf("warn", "  没能记下部署前的同名进程（探活判定会放宽一些）：%v", berr)
 		} else if len(base) > 0 {
@@ -736,7 +750,7 @@ func Run(ctx context.Context, opt Options) Result {
 	// 所以快照扫的是部署目录往下 0~2 层。
 	var logSnap LogSnapshot
 	if app.ProbeEnabled {
-		logSnap = SnapshotRemoteLogs(conn, scriptDir, app.ProbeLog)
+		logSnap = SnapshotRemoteLogs(ctx, conn, scriptDir, app.ProbeLog)
 		if logSnap.OK {
 			logf("info", "  已记录 %d 个远端日志文件的快照（探活时只提取本次新增的内容）", len(logSnap.Files))
 		} else {
@@ -744,11 +758,11 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 	}
 
-	runErr := conn.RunStream(fullCmd, func(line string) {
+	runErr := conn.RunStreamCtx(ctx, fullCmd, func(line string) {
 		if strings.TrimSpace(line) != "" {
 			logf("cmd", "  %s", line)
 		}
-	})
+	}, 0)
 	if runErr != nil {
 		logf("warn", "启动命令返回：%v", runErr)
 	}

@@ -280,7 +280,7 @@ func Probe(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) ProbeResult {
 			logf("info", "  开始探活（最长等待 %s）…", budget)
 		}
 
-		one := probeOnce(conn, opt)
+		one := probeOnce(ctx, conn, opt)
 		res.PID = one.pid
 		res.LogTail = one.logTail
 		res.Logs = one.logs
@@ -786,6 +786,12 @@ const probeSettleWindow = 30 * time.Second
 // probeSettleInterval 观察期里多久复查一次。
 const probeSettleInterval = 5 * time.Second
 
+// probeExecTimeout 单条探活命令的墙钟超时。
+//
+// 这条命令只做「看进程、看端口、读日志尾巴」，正常是秒级完成。
+// 卡住就说明远端或者网络有问题 —— 挂着不动只会让用户干等。
+const probeExecTimeout = 60 * time.Second
+
 // probeOptions 里 SettleWindow 为 0 时用默认值。
 func settleWindowOf(opt ProbeOptions) time.Duration {
 	if opt.SettleWindow < 0 {
@@ -949,8 +955,8 @@ func (r probeOnceResult) notReadyReason(baseline map[int]bool) string {
 }
 
 // probeOnce 执行一次探活，一条 SSH 命令拿全所有信息。
-func probeOnce(conn *sshx.Conn, opt ProbeOptions) probeOnceResult {
-	out, err := conn.ExecCapture(probeCommand(opt))
+func probeOnce(ctx context.Context, conn *sshx.Conn, opt ProbeOptions) probeOnceResult {
+	out, err := conn.ExecCaptureCtx(ctx, probeCommand(opt), probeExecTimeout)
 	if err != nil && strings.TrimSpace(out) == "" {
 		// 命令压根没跑成 —— ran 保持 false，调用方不能把它当成「应用没起来」。
 		return probeOnceResult{ran: false}

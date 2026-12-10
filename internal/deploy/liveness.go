@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -64,7 +65,7 @@ func scanRemoteProcess(conn *sshx.Conn, dir, jarName string) (int, []int) {
 		"@JAR@", shQuote(jar),
 	).Replace(livenessScanTemplate)
 
-	out, err := conn.ExecCapture(script)
+	out, err := conn.ExecCaptureCtx(context.Background(), script, probeExecTimeout)
 	if err != nil && strings.TrimSpace(out) == "" {
 		return 0, nil
 	}
@@ -126,7 +127,8 @@ func CheckRemoteProcess(conn *sshx.Conn, dir, jarName string) RemoteProcessStatu
 		st.PIDFile = name
 		st.PID = pid
 		// kill -0 只做权限/存在性检查，不发信号。
-		out, err := conn.ExecCapture(fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", pid))
+		out, err := conn.ExecCaptureCtx(context.Background(),
+			fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", pid), probeExecTimeout)
 		if err == nil {
 			if strings.TrimSpace(out) == "alive" {
 				st.Alive = true

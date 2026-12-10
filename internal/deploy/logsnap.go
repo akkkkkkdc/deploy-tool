@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"context"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,11 +106,11 @@ func remoteAbsPath(dir, rel string) string {
 //
 // 抓不到不报错 —— 快照只是"锦上添花"的精确手段，
 // 拿不到时探活退回"按文件修改时间"判断，照样能用。
-func SnapshotRemoteLogs(conn *sshx.Conn, dir, extraFile string) LogSnapshot {
+func SnapshotRemoteLogs(ctx context.Context, conn *sshx.Conn, dir, extraFile string) LogSnapshot {
 	snap := LogSnapshot{Files: map[string]int64{}}
 	dir = normalizeRemoteDir(dir)
 
-	out, err := conn.ExecCapture("cd " + shQuote(dir) + " && " + snapshotScript(dir, extraFile))
+	out, err := conn.ExecCaptureCtx(ctx, "cd "+shQuote(dir)+" && "+snapshotScript(dir, extraFile), probeExecTimeout)
 	if err != nil && strings.TrimSpace(out) == "" {
 		return snap
 	}

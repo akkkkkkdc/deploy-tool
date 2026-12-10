@@ -199,6 +199,16 @@ func TestRestoreScriptRunsUnderRealShell(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "app.jar.dt-restore-tmp")); err == nil {
 		t.Errorf("临时文件没被清掉")
 	}
+	// 换完以后部署目录里不能还留着任何回滚用的临时文件。
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range ents {
+		if strings.Contains(e.Name(), "dt-restore-tmp") {
+			t.Errorf("回滚后还留着临时文件：%s", e.Name())
+		}
+	}
 	// 历史条目不能被删（回滚之后还能再往前退）。
 	if _, err := os.Stat(filepath.Join(hist, ver)); err != nil {
 		t.Errorf("历史条目被删了: %v", err)
@@ -218,6 +228,51 @@ func TestRestoreScriptMissingVersion(t *testing.T) {
 	}
 	if !strings.Contains(out, "历史版本不存在") {
 		t.Errorf("错误文案不对:\n%s", out)
+	}
+}
+
+// TestRestoreScriptCleansTempOnFailure cp 中途失败时，部署目录里不能留下半截文件，
+// 而且脚本必须**失败** —— 清理动作不能把失败吞掉（那会变成「回滚成功」的假象）。
+func TestRestoreScriptCleansTempOnFailure(t *testing.T) {
+	sh := findShell()
+	if sh == "" {
+		t.Skip("找不到 POSIX shell，跳过")
+	}
+	dir := t.TempDir()
+	hist := filepath.Join(dir, jarHistoryDir)
+	if err := os.MkdirAll(hist, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ver := "app.jar.1700000000"
+	if err := os.WriteFile(filepath.Join(hist, ver), []byte("old jar"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.jar"), []byte("broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 造一个必定失败的 cp：POSIX 用脚本，Windows 用 .bat（Git Bash 按 PATHEXT 找）。
+	fakeBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeBin, "cp"), []byte("#!/bin/sh\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeBin, "cp.bat"), []byte("@echo off\r\nexit /b 3\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	full := "PATH=" + shQuote(fakeBin) + ":$PATH\n" + restoreScript("app.jar", ver)
+	out, err := runShell(t, sh, dir, full)
+	if err == nil {
+		t.Fatalf("cp 失败时脚本必须失败，实际输出:\n%s", out)
+	}
+	ents, rerr := os.ReadDir(dir)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	for _, e := range ents {
+		if strings.Contains(e.Name(), "dt-restore-tmp") {
+			t.Errorf("失败后还留着临时文件：%s", e.Name())
+		}
 	}
 }
 

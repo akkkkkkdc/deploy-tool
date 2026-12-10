@@ -1,6 +1,7 @@
 package sshx
 
 import (
+	"context"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 )
 
 // Digest 一个文件的校验和。
@@ -40,6 +42,13 @@ func (c *Conn) Stat(remotePath string) (os.FileInfo, error) {
 // 优先 sha256sum，没有就 md5sum，再没有就报错 —— 由调用方降级成只比大小。
 // 返回的 algo 是 "sha256" 或 "md5"。
 func (c *Conn) RemoteChecksum(remotePath string) (algo, sum string, err error) {
+	return c.RemoteChecksumCtx(context.Background(), remotePath, 0)
+}
+
+// RemoteChecksumCtx 算远端文件的校验和，可被 ctx 取消。
+//
+// timeout 传 0 表示不设墙钟超时。
+func (c *Conn) RemoteChecksumCtx(ctx context.Context, remotePath string, timeout time.Duration) (algo, sum string, err error) {
 	quoted := shQuote(remotePath)
 	for _, tool := range []struct {
 		algo string
@@ -48,7 +57,7 @@ func (c *Conn) RemoteChecksum(remotePath string) (algo, sum string, err error) {
 		{"sha256", "sha256sum"},
 		{"md5", "md5sum"},
 	} {
-		out, err := c.ExecCapture(tool.cmd + " " + quoted)
+		out, err := c.ExecCaptureCtx(ctx, tool.cmd+" "+quoted, timeout)
 		if err != nil {
 			// 命令不存在（很多精简镜像两个都没有）→ 试下一个。
 			continue

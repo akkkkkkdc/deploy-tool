@@ -123,14 +123,14 @@ func settleWatch(ctx context.Context, conn *sshx.Conn, opt ProbeOptions,
 		// 盯着的进程还在不在 —— kill -0 只做存在性检查，不发信号。
 		pidAlive := true
 		if watchPID > 0 {
-			alive, err := remotePIDAlive(conn, watchPID)
+			alive, err := remotePIDAlive(ctx, conn, watchPID)
 			if err == nil {
 				pidAlive = alive
 			}
 			// 问不出来（SSH 抖了）时保持 pidAlive=true —— 不拿不确定当结论。
 		}
 
-		one := probeOnce(conn, opt)
+		one := probeOnce(ctx, conn, opt)
 		if one.ran {
 			if len(one.pids) == 0 && one.pid == 0 {
 				noProcessRounds++
@@ -171,11 +171,11 @@ func settleWatch(ctx context.Context, conn *sshx.Conn, opt ProbeOptions,
 // remotePIDAlive 问远端「这个进程号还在不在」。
 //
 // kill -0 不发信号，只做存在性/权限检查 —— 对正在跑的应用没有副作用。
-func remotePIDAlive(conn *sshx.Conn, pid int) (bool, error) {
+func remotePIDAlive(ctx context.Context, conn *sshx.Conn, pid int) (bool, error) {
 	if conn == nil || pid <= 0 {
 		return true, nil
 	}
-	out, err := conn.ExecCapture(fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", pid))
+	out, err := conn.ExecCaptureCtx(ctx, fmt.Sprintf("kill -0 %d 2>/dev/null && echo alive || echo dead", pid), probeExecTimeout)
 	if err != nil {
 		return false, err
 	}

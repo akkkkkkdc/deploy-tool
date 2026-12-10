@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,7 +60,7 @@ func TestRestoreRemoteJarRejectsBadVersion(t *testing.T) {
 					t.Fatalf("版本名 %q 没被拦下，已经走到 SSH 调用（panic: %v）", v, r)
 				}
 			}()
-			err := restoreRemoteJar(nil, "/opt/demo/app", "app.jar", v)
+			err := restoreRemoteJar(context.Background(), nil, "/opt/demo/app", "app.jar", v)
 			if err == nil {
 				t.Fatalf("版本名 %q 应当被拒绝，却返回 nil", v)
 			}
@@ -92,7 +93,7 @@ func TestArchiveThenRestoreRoundTrip(t *testing.T) {
 	conn := dialFake(t, fr)
 	remote := fakeserver.RemotePath(dir)
 
-	version, err := archiveRemoteJar(conn, remote, "app.jar")
+	version, err := archiveRemoteJar(context.Background(), conn, remote, "app.jar")
 	if err != nil {
 		t.Fatalf("备份失败: %v", err)
 	}
@@ -101,7 +102,7 @@ func TestArchiveThenRestoreRoundTrip(t *testing.T) {
 	}
 
 	// 报出来的名字必须过得了回滚那一关。
-	if err := restoreRemoteJar(conn, remote, "app.jar", version); err != nil {
+	if err := restoreRemoteJar(context.Background(), conn, remote, "app.jar", version); err != nil {
 		t.Fatalf("还原点 %q 回滚时被挡下了: %v", version, err)
 	}
 	// 回滚完要记下「当前跑的是这一版」—— 界面才知道下一格该退到哪。

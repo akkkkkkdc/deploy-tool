@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strconv"
@@ -63,7 +64,7 @@ func clearCurrentVersion(conn *sshx.Conn, dir string) {
 //
 // 失败**不阻塞部署**（调用方只记一条 warn）：备份不上只是回滚会少一个版本，
 // 不能因为它把整次部署搞黄。
-func archiveRemoteJar(conn *sshx.Conn, dir, jarBase string) (string, error) {
+func archiveRemoteJar(ctx context.Context, conn *sshx.Conn, dir, jarBase string) (string, error) {
 	// 当前这一版已经在历史里 → 不用再备，清掉标记就行。
 	if cur := currentVersionFile(conn, dir); cur != "" {
 		if _, err := conn.Stat(sshx.JoinRemote(dir, jarHistoryDir+"/"+cur)); err == nil {
@@ -80,7 +81,7 @@ func archiveRemoteJar(conn *sshx.Conn, dir, jarBase string) (string, error) {
 	// 脚本最后 echo 出备份出来的文件名 —— 调用方需要知道还原点是哪一条。
 	script := archiveScript(jarBase)
 
-	out, err := conn.ExecCapture("cd " + shQuote(dir) + " && " + script)
+	out, err := conn.ExecCaptureCtx(ctx, "cd "+shQuote(dir)+" && "+script, probeExecTimeout)
 	if err != nil {
 		return "", fmt.Errorf("%v（远端输出：%s）", err, strings.TrimSpace(out))
 	}
@@ -149,12 +150,17 @@ func restoreScript(jarBase, version string) string {
 	src := jarHistoryDir + "/" + version
 	return fmt.Sprintf(`set -e
 [ -f %s ] || { echo "历史版本不存在：%s"; exit 1; }
-cp -f %s %s.dt-restore-tmp
-mv -f %s.dt-restore-tmp %s
+# 中间那个临时文件用点开头的名字：
+# 它落在**部署目录**里（不在 .dt-history 里），所以不会跟历史版本的
+# <jar>.* 通配撞上；但点开头也不会被谁误当成一个 jar。
+# 失败时也要清掉 —— 否则 cp 写一半会在部署目录里留一个半截 jar。
+_tmp=.dt-restore-tmp.$$
+trap 'rc=$?; rm -f -- "$_tmp"; exit $rc' EXIT
+cp -f %s "$_tmp"
+mv -f "$_tmp" %s
 echo ok`,
 		shQuote(src), version,
-		shQuote(src), shQuote(jarBase),
-		shQuote(jarBase), shQuote(jarBase))
+		shQuote(src), shQuote(jarBase))
 }
 
 // restoreRemoteJar 把历史里的某个版本换回当前 jar 位置。
@@ -164,7 +170,7 @@ echo ok`,
 //
 // 历史条目**不删** —— 回滚之后还能再往前退一格。
 // 换完之后记下「现在跑的是这一版」，界面才知道下一格该退到哪。
-func restoreRemoteJar(conn *sshx.Conn, dir, jarBase, version string) error {
+func restoreRemoteJar(ctx context.Context, conn *sshx.Conn, dir, jarBase, version string) error {
 	v := strings.TrimSpace(version)
 	if v == "" {
 		return fmt.Errorf("没有指定要回滚到哪个版本")
@@ -175,7 +181,7 @@ func restoreRemoteJar(conn *sshx.Conn, dir, jarBase, version string) error {
 	}
 	script := restoreScript(jarBase, v)
 
-	out, err := conn.ExecCapture("cd " + shQuote(dir) + " && " + script)
+	out, err := conn.ExecCaptureCtx(ctx, "cd "+shQuote(dir)+" && "+script, probeExecTimeout)
 	if err != nil {
 		return fmt.Errorf("%v（远端输出：%s）", err, strings.TrimSpace(out))
 	}
@@ -204,7 +210,7 @@ for _f in %s/%s.*; do
 done`,
 		shQuote(jarHistoryDir), shQuote(jarBase))
 
-	out, err := conn.ExecCapture("cd " + shQuote(dir) + " && " + script)
+	out, err := conn.ExecCaptureCtx(context.Background(), "cd "+shQuote(dir)+" && "+script, probeExecTimeout)
 	if err != nil && strings.TrimSpace(out) == "" {
 		return nil, fmt.Errorf("读取远端历史版本失败: %w", err)
 	}

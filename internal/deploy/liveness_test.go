@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -184,7 +185,7 @@ func TestArchiveRemoteJarSkipsWhenAlreadyInHistory(t *testing.T) {
 	conn := dialFake(t, fr)
 
 	// 还原点应该是当前跑着的那一版（它已经在历史里了）。
-	restore, err := archiveRemoteJar(conn, fakeserver.RemotePath(dir), "app.jar")
+	restore, err := archiveRemoteJar(context.Background(), conn, fakeserver.RemotePath(dir), "app.jar")
 	if err != nil {
 		t.Fatalf("不该报错：%v", err)
 	}

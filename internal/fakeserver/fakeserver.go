@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -194,6 +195,18 @@ func (s *Server) exec(cmd string) string {
 	s.mu.Lock()
 	s.execLog = append(s.execLog, cmd)
 	s.mu.Unlock()
+
+	// 测试用的慢命令：sleep <秒>。
+	//
+	// 让调用方能真的验证「超时」和「取消」这两条路 ——
+	// 假服务器平时秒回，测不出「远端卡住时能不能打断」。
+	if strings.HasPrefix(cmd, "sleep ") {
+		d, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(cmd, "sleep ")))
+		if err == nil && d > 0 {
+			time.Sleep(time.Duration(d) * time.Second)
+		}
+		return "slept\n"
+	}
 
 	// 基线脚本（部署前扫同名进程）：输出 __BASE__ + 每行「进程号 端口...」。
 	//

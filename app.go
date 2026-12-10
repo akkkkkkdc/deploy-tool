@@ -51,6 +51,18 @@ func (a *App) onStartup(ctx context.Context) {
 	benchLog("OnStartup 回调（WebView2 窗口已创建）")
 	a.ctx = ctx
 	go a.initStore()
+	// 清掉上次异常退出留下的临时副本目录（一个就是几百 MB）。
+	// 放后台做 —— 不能拖慢窗口亮起来。
+	go func() {
+		removed := deploy.SweepStaleTempDirs()
+		if len(removed) == 0 {
+			return
+		}
+		benchLog("清掉了 %d 个残留的临时目录", len(removed))
+		for _, p := range removed {
+			benchLog("  已删除 %s", p)
+		}
+	}()
 }
 
 // ReportFrontendReady 由前端在首次渲染完成后调用，用于测量启动耗时。
@@ -1184,7 +1196,7 @@ func (a *App) RemoteFacts(appID int) (deploy.RemoteFacts, error) {
 	if dir == "" {
 		return deploy.RemoteFacts{}, fmt.Errorf("未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
 	}
-	facts, _, err := deploy.CollectRemoteFacts(conn, dir, ap.ProbePort)
+	facts, _, err := deploy.CollectRemoteFacts(context.Background(), conn, dir, ap.ProbePort)
 	return facts, err
 }
 
@@ -1203,7 +1215,7 @@ func (a *App) RemotePortCheck(appID int, port int) (deploy.PortCheck, error) {
 	if dir == "" {
 		return deploy.PortCheck{}, fmt.Errorf("未配置远端部署目录，请先在应用配置里填写「远端部署目录」")
 	}
-	_, pc, err := deploy.CollectRemoteFacts(conn, dir, port)
+	_, pc, err := deploy.CollectRemoteFacts(context.Background(), conn, dir, port)
 	return pc, err
 }
 

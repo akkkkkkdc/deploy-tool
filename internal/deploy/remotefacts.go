@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -89,8 +90,8 @@ type PortCheck struct {
 //
 // 采集失败不当作错误 —— 拿不到 CPU 核数不代表服务器有问题。
 // 只有连都连不上（输出全空）才返回错误。
-func CollectRemoteFacts(conn *sshx.Conn, dir string, port int) (RemoteFacts, PortCheck, error) {
-	out, err := conn.ExecCapture(remoteFactsScript(dir, port))
+func CollectRemoteFacts(ctx context.Context, conn *sshx.Conn, dir string, port int) (RemoteFacts, PortCheck, error) {
+	out, err := conn.ExecCaptureCtx(ctx, remoteFactsScript(dir, port), probeExecTimeout)
 	facts := parseRemoteFacts(out)
 	pc := parseRemotePort(out, port)
 	if err != nil && strings.TrimSpace(out) == "" {

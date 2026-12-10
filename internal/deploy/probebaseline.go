@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -118,7 +119,7 @@ func baselineScript(dir, jarName string) string {
 //
 // 返回空切片（不是 nil）—— 调用方会直接遍历。
 // 抓不到不算错：调用方会放宽探活判定，并在日志里说清楚。
-func CaptureAppBaseline(conn *sshx.Conn, dir, jarName string) ([]BaselineApp, error) {
+func CaptureAppBaseline(ctx context.Context, conn *sshx.Conn, dir, jarName string) ([]BaselineApp, error) {
 	out := []BaselineApp{}
 	jarName = strings.TrimSpace(jarName)
 	if jarName == "" {
@@ -127,7 +128,7 @@ func CaptureAppBaseline(conn *sshx.Conn, dir, jarName string) ([]BaselineApp, er
 	nd := normalizeRemoteDir(dir)
 	cmd := baselineScript(nd, jarName)
 
-	raw, err := conn.ExecCapture("cd " + shQuote(nd) + " && " + cmd)
+	raw, err := conn.ExecCaptureCtx(ctx, "cd "+shQuote(nd)+" && "+cmd, probeExecTimeout)
 	if err != nil && strings.TrimSpace(raw) == "" {
 		return out, err
 	}

@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,7 +181,7 @@ func TestCollectRemoteFactsAgainstFakeServer(t *testing.T) {
 	defer fr.Close()
 	conn := dialFake(t, fr)
 
-	facts, pc, err := CollectRemoteFacts(conn, fakeserver.RemotePath(dir), 9500)
+	facts, pc, err := CollectRemoteFacts(context.Background(), conn, fakeserver.RemotePath(dir), 9500)
 	if err != nil {
 		t.Fatalf("采集失败: %v", err)
 	}
@@ -221,7 +222,7 @@ func TestArchiveRemoteJarReturnsRestorePoint(t *testing.T) {
 	defer fr.Close()
 	conn := dialFake(t, fr)
 
-	name, err := archiveRemoteJar(conn, fakeserver.RemotePath(dir), "app.jar")
+	name, err := archiveRemoteJar(context.Background(), conn, fakeserver.RemotePath(dir), "app.jar")
 	if err != nil {
 		t.Fatalf("备份失败: %v", err)
 	}

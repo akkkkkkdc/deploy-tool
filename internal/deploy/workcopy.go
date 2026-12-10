@@ -134,7 +134,9 @@ func CopyWorkTree(projectPath string, logf ...func(level, format string, a ...an
 		}
 	}
 
-	base, err := os.MkdirTemp("", "dtw")
+	// 目录名里带上进程号 —— 异常退出留下的目录能被清扫掉
+	// （见 tmpsweep.go：进程没了就删，还活着的跳过）。
+	base, err := os.MkdirTemp("", fmt.Sprintf("%s%d-", tempPrefixWorkCopy, os.Getpid()))
 	if err != nil {
 		return "", noop, fmt.Errorf("创建临时目录失败：%w", err)
 	}

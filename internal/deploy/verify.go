@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -20,7 +21,7 @@ import (
 //
 // 返回 false = 远端这个文件和本地那份**对不上**（大小或校验和不对）。
 // 调用方据此决定要不要停下来：传坏了还接着启动，起不来是必然的。
-func verifyRemoteJar(conn *sshx.Conn, remoteJar string, want sshx.Digest, wantSize int64,
+func verifyRemoteJar(ctx context.Context, conn *sshx.Conn, remoteJar string, want sshx.Digest, wantSize int64,
 	log Logger, step, totalSteps int) bool {
 
 	logf := func(level, format string, a ...any) {
@@ -46,7 +47,7 @@ func verifyRemoteJar(conn *sshx.Conn, remoteJar string, want sshx.Digest, wantSi
 		return true
 	}
 
-	algo, sum, err := conn.RemoteChecksum(remoteJar)
+	algo, sum, err := conn.RemoteChecksumCtx(ctx, remoteJar, probeExecTimeout)
 	if err != nil {
 		logf("warn", "[%d/%d] 远端算不了校验和（%v），只比对了文件大小", step, totalSteps, err)
 		return true
