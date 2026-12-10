@@ -260,15 +260,19 @@ func TestLooksLikeDate(t *testing.T) {
 		}
 	}
 }
-// TestTailLines 只留最后 200 行。
-func TestTailLines(t *testing.T) {
+
+// TestTailLinesWithAnchor 只留最后 200 行，但保底要有一个时间点。
+func TestTailLinesWithAnchor(t *testing.T) {
 	// 不到上限：一行都不动
-	text, lines, cut := tailLines("第一行\n第二行\n第三行\n", 3)
-	if cut {
+	w := tailLinesWithAnchor("第一行\n第二行\n第三行\n")
+	if w.truncated {
 		t.Fatalf("3 行不该被裁")
 	}
-	if lines != 3 || text != "第一行\n第二行\n第三行\n" {
-		t.Fatalf("不该动内容：lines=%d text=%q", lines, text)
+	if w.lines != 3 || w.text != "第一行\n第二行\n第三行\n" {
+		t.Fatalf("不该动内容：lines=%d text=%q", w.lines, w.text)
+	}
+	if w.anchorTS != "" {
+		t.Fatalf("没有时间戳就不该有锚点：%q", w.anchorTS)
 	}
 
 	// 超过上限：只留最后 200 行
@@ -276,26 +280,138 @@ func TestTailLines(t *testing.T) {
 	for i := 1; i <= 500; i++ {
 		sb.WriteString(fmt.Sprintf("第 %d 行\n", i))
 	}
-	out, n, cut2 := tailLines(sb.String(), 500)
-	if !cut2 {
+	w = tailLinesWithAnchor(sb.String())
+	if !w.truncated {
 		t.Fatalf("500 行应该被裁到 200 行")
 	}
-	if n != 200 {
-		t.Fatalf("应该留 200 行，实际 %d", n)
+	if w.lines != 200 {
+		t.Fatalf("应该留 200 行，实际 %d", w.lines)
 	}
-	if !strings.HasPrefix(out, "第 301 行\n") {
-		t.Fatalf("应该从第 301 行开始：%q", out[:40])
+	if !strings.HasPrefix(w.text, "第 301 行\n") {
+		t.Fatalf("应该从第 301 行开始：%q", w.text[:40])
 	}
-	if !strings.HasSuffix(out, "第 500 行\n") {
-		t.Fatalf("应该到第 500 行结束：%q", out[len(out)-40:])
+	if !strings.HasSuffix(w.text, "第 500 行\n") {
+		t.Fatalf("应该到第 500 行结束：%q", w.text[len(w.text)-40:])
 	}
-	if strings.Contains(out, "第 300 行") {
+	if strings.Contains(w.text, "第 300 行") {
 		t.Fatalf("第 300 行不该留下")
 	}
-	if got := strings.Count(out, "\n"); got != 200 {
+	if got := strings.Count(w.text, "\n"); got != 200 {
 		t.Fatalf("换行数应为 200，实际 %d", got)
 	}
+	if w.anchorTS != "" {
+		t.Fatalf("这份日志没有时间戳，不该有锚点：%q", w.anchorTS)
+	}
 }
+
+// TestTailLinesWithAnchorKeepsTimestamp 尾部 200 行里有时间戳时，行为不变。
+func TestTailLinesWithAnchorKeepsTimestamp(t *testing.T) {
+	var sb strings.Builder
+	for i := 1; i <= 500; i++ {
+		sb.WriteString(fmt.Sprintf("2026-12-10 10:%02d:%02d 第 %d 行\n", (i/60)%60, i%60, i))
+	}
+	w := tailLinesWithAnchor(sb.String())
+	if w.lines != 200 {
+		t.Fatalf("应该还是只留 200 行，实际 %d", w.lines)
+	}
+	if w.tailLines != 200 {
+		t.Fatalf("尾部窗口应该是 200 行，实际 %d", w.tailLines)
+	}
+	// 锚点 = 最后一行的时间戳（第 500 行 → 10:08:20）
+	if w.anchorTS != "2026-12-10 10:08:20" {
+		t.Fatalf("锚点时间不对：%q", w.anchorTS)
+	}
+	if w.skipped != 0 {
+		t.Fatalf("不该折叠：%d", w.skipped)
+	}
+}
+
+// TestTailLinesWithAnchorExtendsWindow 尾部 200 行没有时间戳时要往回多带。
+func TestTailLinesWithAnchorExtendsWindow(t *testing.T) {
+	var sb strings.Builder
+	for i := 1; i <= 500; i++ {
+		if i == 250 {
+			sb.WriteString("2026-12-10 10:10:22.476 关键的一行\n")
+			continue
+		}
+		sb.WriteString(fmt.Sprintf("堆栈第 %d 行\n", i))
+	}
+	w := tailLinesWithAnchor(sb.String())
+	if !w.truncated {
+		t.Fatalf("应该被裁过")
+	}
+	// 窗口要扩到第 250 行 —— 251 行
+	if w.lines != 251 {
+		t.Fatalf("应该扩到 251 行，实际 %d", w.lines)
+	}
+	if w.tailLines != 251 {
+		t.Fatalf("尾部窗口应该是 251 行，实际 %d", w.tailLines)
+	}
+	if !strings.HasPrefix(w.text, "2026-12-10 10:10:22.476 关键的一行\n") {
+		t.Fatalf("第一行应该是那个时间点：%q", w.text[:60])
+	}
+	if w.anchorTS != "2026-12-10 10:10:22.476" {
+		t.Fatalf("锚点时间不对：%q", w.anchorTS)
+	}
+	if w.skipped != 0 {
+		t.Fatalf("不该折叠：%d", w.skipped)
+	}
+	// 展开之后，界面上按时间跳转仍要认得出这一行（行号 0）
+	es := parseLogEntries(w.text)
+	if len(es) == 0 || es[0].Line != 0 || es[0].TS != "2026-12-10 10:10:22.476" {
+		t.Fatalf("时间点行号不对：%v", es)
+	}
+}
+
+// TestTailLinesWithAnchorFoldsFarAnchor 时间点离得太远时折叠中间，并保住锚点。
+func TestTailLinesWithAnchorFoldsFarAnchor(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString("2026-12-10 10:10:22.476 很早以前的一行\n")
+	for i := 2; i <= 5000; i++ {
+		sb.WriteString(fmt.Sprintf("堆栈第 %d 行\n", i))
+	}
+	w := tailLinesWithAnchor(sb.String())
+	if w.lines != 202 {
+		t.Fatalf("应该是 200 行 + 锚点 + 折叠标记 = 202 行，实际 %d", w.lines)
+	}
+	if w.tailLines != 200 {
+		t.Fatalf("尾部窗口应该是 200 行，实际 %d", w.tailLines)
+	}
+	if w.skipped != 4799 {
+		t.Fatalf("折叠行数不对：%d", w.skipped)
+	}
+	if w.anchorTS != "2026-12-10 10:10:22.476" {
+		t.Fatalf("锚点时间不对：%q", w.anchorTS)
+	}
+	if !strings.HasPrefix(w.text, "2026-12-10 10:10:22.476 很早以前的一行\n") {
+		t.Fatalf("第一行应该是锚点：%q", w.text[:60])
+	}
+	if !strings.Contains(w.text, "中间折叠了 4799 行") {
+		t.Fatalf("应该有折叠标记：%q", w.text[:120])
+	}
+	if !strings.HasSuffix(w.text, "堆栈第 5000 行\n") {
+		t.Fatalf("应该到文件末尾：%q", w.text[len(w.text)-40:])
+	}
+}
+
+// TestTailLinesWithAnchorNoTimestampAnywhere 整份日志都没有时间戳时不硬凑。
+func TestTailLinesWithAnchorNoTimestampAnywhere(t *testing.T) {
+	var sb strings.Builder
+	for i := 1; i <= 500; i++ {
+		sb.WriteString(fmt.Sprintf("没有时间戳的第 %d 行\n", i))
+	}
+	w := tailLinesWithAnchor(sb.String())
+	if w.lines != 200 {
+		t.Fatalf("应该只留 200 行，实际 %d", w.lines)
+	}
+	if w.anchorTS != "" {
+		t.Fatalf("不该硬凑时间点：%q", w.anchorTS)
+	}
+	if w.skipped != 0 {
+		t.Fatalf("不该折叠：%d", w.skipped)
+	}
+}
+
 // TestParseLogEntries 时间戳要认出来，界面靠它按时间跳。
 func TestParseLogEntries(t *testing.T) {
 	text := strings.Join([]string{

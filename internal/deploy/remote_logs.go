@@ -50,6 +50,15 @@ const remoteLogTailBytes = 200 * 1024
 // 而且 DOM 节点多起来界面会发涩。出事时人在看的本来就是最后那几行。
 const remoteLogMaxLines = 200
 
+// remoteLogAnchorMaxLines 尾部窗口里没有时间戳时，最多往回多带多少行去找。
+//
+// 用户 12-10 的要求：最后 200 行里一个时间点都没有的话，
+// 界面上得能定位 —— 所以要往回多带一些，直到带上最近的一个带时间戳的行。
+//
+// 但不能无限往回带：一份日志几万行是常事，全部塞进界面会卡死。
+// 所以有上限；超了就走「折叠」那条路（见 tailLinesWithAnchor）。
+const remoteLogAnchorMaxLines = 2000
+
 // RemoteLogFile 远端的一个日志文件。
 type RemoteLogFile struct {
 	// Path 相对部署目录的路径，例如 logs/industry-error.log。
@@ -86,8 +95,17 @@ type RemoteLogContent struct {
 	Lines int `json:"lines"`
 	// LineTruncated 行数有没有被上限裁掉（true = 界面只显示了最后几行）。
 	LineTruncated bool `json:"lineTruncated"`
-	// MaxLines 行数上限（200）。界面用它提示「只显示最后 N 行」。
+	// MaxLines 尾部窗口的行数（常规 200；为了带上时间点可能变多）。
+	// 界面用它提示「只显示最后 N 行」。
 	MaxLines int `json:"maxLines"`
+	// AnchorTS 保底的那个时间点（最近一个带时间戳的行）。
+	//
+	// 用户 12-10 要求：只显示最后 200 行没问题，但这 200 行里一个时间戳都没有时，
+	// 界面上得能定位 —— 所以程序会往回多带一些行，至少带出一个时间点。
+	// 空 = 这份日志从头到尾都没有时间戳。
+	AnchorTS string `json:"anchorTS"`
+	// AnchorSkipped 锚点和尾部窗口之间折叠了多少行（0 = 没折叠）。
+	AnchorSkipped int `json:"anchorSkipped"`
 	// Entries 带时间戳的那些行 —— 界面靠它做「按时间跳转」。
 	Entries []RemoteLogEntry `json:"entries"`
 }
@@ -367,18 +385,20 @@ func ReadRemoteLogTail(conn *sshx.Conn, dir, relPath string, maxBytes int64) (Re
 	if err != nil {
 		return RemoteLogContent{}, err
 	}
-	text, enc, lines := decodeRemoteText(data, cutHead)
-	text, lines, lineCut := tailLines(text, lines)
+	text, enc, _ := decodeRemoteText(data, cutHead)
+	win := tailLinesWithAnchor(text)
 	return RemoteLogContent{
 		Path:          relPath,
-		Content:       text,
+		Content:       win.text,
 		TotalSize:     total,
 		Truncated:     int64(len(data)) < total,
 		Encoding:      enc,
-		Lines:         lines,
-		LineTruncated: lineCut,
-		MaxLines:      remoteLogMaxLines,
-		Entries:       parseLogEntries(text),
+		Lines:         win.lines,
+		LineTruncated: win.truncated,
+		MaxLines:      win.tailLines,
+		AnchorTS:      win.anchorTS,
+		AnchorSkipped: win.skipped,
+		Entries:       parseLogEntries(win.text),
 	}, nil
 }
 
@@ -416,11 +436,7 @@ func parseLogEntries(text string) []RemoteLogEntry {
 		}
 		r := raw{line: i}
 		// 时间文本从第一个数字开始（前面可能有 "[" 和空格）。
-		if p := strings.IndexFunc(m[0], isDigitRune); p >= 0 {
-			r.ts = m[0][p:]
-		} else {
-			r.ts = m[0]
-		}
+		r.ts = tsText(m[0])
 		if m[1] != "" {
 			r.hasDate = true
 			r.date = [3]int{atoiOrZero(m[1]), atoiOrZero(m[2]), atoiOrZero(m[3])}
@@ -478,30 +494,136 @@ func millisOf(s string) int {
 	return atoiOrZero(digits[:3])
 }
 
-// tailLines 只留最后 n 行。
+// logWindow 远端日志窗口 —— 界面右侧最终显示的那一段。
+type logWindow struct {
+	// text 展示的文本。
+	text string
+	// lines 展示的行数（含锚点行和折叠标记行）。
+	lines int
+	// tailLines 尾部窗口的行数（界面提示「只显示最后 N 行」用）。
+	tailLines int
+	// truncated 前面有没有被裁掉。
+	truncated bool
+	// anchorTS 保底的时间点（空 = 整份日志里都没有时间戳）。
+	anchorTS string
+	// skipped 锚点和尾部窗口之间折叠了多少行（0 = 没折叠）。
+	skipped int
+}
+
+// tailLinesWithAnchor 只留最后 n 行，但**保底留一个时间点**。
 //
-// 返回裁剪后的文本、实际留下的行数、有没有裁。
+// 用户 12-10 的要求：右侧默认只显示最后 200 行没问题，
+// 但这 200 行里如果连一个时间戳都没有，就得往回多带一些 ——
+// 界面上至少要能看到一个「2026-12-10 10:10:22.476 xxx」这样的时间点，
+// 否则完全不知道现在看的是哪一段。
 //
-// lines 是 decodeRemoteText 数出来的（原文行数）；裁完之后要重新数 ——
-// 界面上写「最后 200 行」就得真的只剩 200 行。
-func tailLines(text string, lines int) (string, int, bool) {
-	if lines <= 0 || lines <= remoteLogMaxLines {
-		return text, lines, false
-	}
+// 三种结果：
+//  1. 最后 200 行里本来就有时间戳 —— 照旧只留 200 行（老行为）。
+//  2. 往回扩（最多 remoteLogAnchorMaxLines 行）找到了 —— 窗口直接扩到那一行。
+//  3. 更远处才有 —— 把那个时间点提到最前面，中间用一行标记隔开。
+//
+// 判定「有没有时间戳」用的是 logTSRe —— 跟界面「按时间跳转」是同一套规则。
+func tailLinesWithAnchor(text string) logWindow {
 	all := strings.Split(text, "\n")
 	// 末尾的空行（文件以 \n 结尾时 split 出来的）不算一行
 	if len(all) > 0 && all[len(all)-1] == "" {
 		all = all[:len(all)-1]
 	}
 	if len(all) <= remoteLogMaxLines {
-		return text, len(all), false
+		// 没超上限：全文都在，但锚点照样要报（界面靠它显示「最近时间点」）。
+		_, ts := lastTSIn(all, 0, len(all))
+		return logWindow{text: text, lines: len(all), tailLines: len(all), anchorTS: ts}
 	}
-	kept := all[len(all)-remoteLogMaxLines:]
-	out := strings.Join(kept, "\n")
+	base := len(all) - remoteLogMaxLines
+
+	// 1) 尾部窗口里本来就有时间戳 —— 只留最后 200 行。
+	if _, ts := lastTSIn(all, base, len(all)); ts != "" {
+		return logWindow{
+			text:      joinLogLines(all[base:], text),
+			lines:     len(all) - base,
+			tailLines: len(all) - base,
+			truncated: true,
+			anchorTS:  ts,
+		}
+	}
+
+	// 2) 往回扩，最多 remoteLogAnchorMaxLines 行。
+	limit := base - remoteLogAnchorMaxLines
+	if limit < 0 {
+		limit = 0
+	}
+	if at, ts := lastTSIn(all, limit, base); at >= 0 {
+		return logWindow{
+			text:      joinLogLines(all[at:], text),
+			lines:     len(all) - at,
+			tailLines: len(all) - at,
+			truncated: true,
+			anchorTS:  ts,
+		}
+	}
+
+	// 3) 附近没有 —— 在整份文件里找最近的一个时间点，提到最前面。
+	far, ts := lastTSIn(all, 0, len(all))
+	if far < 0 {
+		// 整份日志都没有时间戳 —— 那就没办法了，只能这样。
+		return logWindow{
+			text:      joinLogLines(all[base:], text),
+			lines:     len(all) - base,
+			tailLines: len(all) - base,
+			truncated: true,
+		}
+	}
+	skipped := base - far - 1
+	head := []string{all[far], fmt.Sprintf("…… 中间折叠了 %d 行 ……", skipped)}
+	parts := append(head, all[base:]...)
+	return logWindow{
+		text:      joinLogLines(parts, text),
+		lines:     len(parts),
+		tailLines: len(all) - base,
+		truncated: true,
+		anchorTS:  ts,
+		skipped:   skipped,
+	}
+}
+
+// joinLogLines 拼行，并保留文件末尾的换行（跟原来的行为一致）。
+func joinLogLines(lines []string, text string) string {
+	out := strings.Join(lines, "\n")
 	if strings.HasSuffix(text, "\n") {
 		out += "\n"
 	}
-	return out, len(kept), true
+	return out
+}
+
+// lastTSIn 在 [from, to) 这一段里从后往前找最近的一个带时间戳的行。
+//
+// 返回行号和时间文本；找不到返回 -1 和空串。
+func lastTSIn(all []string, from, to int) (int, string) {
+	for i := to - 1; i >= from; i-- {
+		if ts, ok := logTSOf(all[i]); ok {
+			return i, ts
+		}
+	}
+	return -1, ""
+}
+
+// logTSOf 取出这一行开头的时间文本（没有时间戳就返回 false）。
+//
+// 和界面「按时间跳转」用的是同一套判定（logTSRe）。
+func logTSOf(line string) (string, bool) {
+	m := logTSRe.FindStringSubmatch(line)
+	if m == nil {
+		return "", false
+	}
+	return tsText(m[0]), true
+}
+
+// tsText 从匹配到的片段里取出时间文本（前面可能有 "[" 和空格）。
+func tsText(matched string) string {
+	if p := strings.IndexFunc(matched, isDigitRune); p >= 0 {
+		return matched[p:]
+	}
+	return matched
 }
 
 // ValidateRemoteRelPath 检查相对路径是否合法。

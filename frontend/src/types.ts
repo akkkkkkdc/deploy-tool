@@ -271,8 +271,17 @@ export interface RemoteLogContent {
   lines: number
   /** 行数有没有被上限裁掉（true = 界面只显示了最后几行）。 */
   lineTruncated: boolean
-  /** 行数上限（200）。界面用它提示「只显示最后 N 行」。 */
+  /** 尾部窗口的行数（常规 200；为了带上时间点可能变多）。界面用它提示「只显示最后 N 行」。 */
   maxLines: number
+  /**
+   * 保底的那个时间点（最近一个带时间戳的行）。
+   *
+   * 尾部窗口里一个时间戳都没有时，后端会往回多带一些行，
+   * 至少带出一个时间点 —— 空 = 这份日志从头到尾都没有时间戳。
+   */
+  anchorTS: string
+  /** 锚点和尾部窗口之间折叠了多少行（0 = 没折叠）。 */
+  anchorSkipped: number
   /** 带时间戳的那些行 —— 界面靠它做「按时间跳转」。 */
   entries: RemoteLogEntry[]
 }

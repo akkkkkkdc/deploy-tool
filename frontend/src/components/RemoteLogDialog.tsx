@@ -321,10 +321,21 @@ export default function RemoteLogDialog({ app, onClose, notify }: Props) {
                         只显示最后 {content.maxLines} 行
                       </span>
                     )}
+                    {content.anchorSkipped > 0 && (
+                      <span
+                        className="badge badge-muted"
+                        title="尾部窗口里没有时间戳，把最近的一个时间点提到了最前面"
+                      >
+                        已折叠 {content.anchorSkipped} 行 · 锚点 {content.anchorTS}
+                      </span>
+                    )}
                     <span className="muted small">
                       {content.lines} 行 · {fmtBytes(content.totalSize)}
                       {content.truncated ? ' · 只取了文件末尾' : ''}
                       {content.encoding === 'gbk' ? ' · GBK 编码' : ''}
+                      {content.anchorTS
+                        ? ` · 最近时间点 ${content.anchorTS}`
+                        : ' · 这份日志里没有时间戳'}
                     </span>
                   </span>
                 </div>
