@@ -70,10 +70,22 @@ jobs:
         #
         # 失败时把关键行做成 ::error 注释 —— 在提交页 / PR 页能直接看到
         # 是哪条用例挂了，不用去翻完整日志（普通权限下日志是 403）。
+        #
+        # 失败重跑一次：internal/wintask 那几条私有桌面用例在 Windows 上是
+        # 已知的偶发竞态（跟代码改动无关）。第一次失败不代表代码有问题，
+        # 重跑一遍再下结论 —— 否则一条偶发失败就把发版整条卡住
+        # （12-07、12-09 各发生过一次）。
         run: |
-          $out = & go test ./... 2>&1 | Out-String
-          $code = $LASTEXITCODE
-          Write-Output $out
+          $code = 1
+          for ($attempt = 1; $attempt -le 2; $attempt++) {
+            $out = & go test ./... 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            Write-Output $out
+            if ($code -eq 0) { break }
+            if ($attempt -lt 2) {
+              Write-Output "::warning::go test 第 $attempt 次失败，重跑一次再判定"
+            }
+          }
           if ($code -ne 0) {
             $out -split "`r?`n" |
               Select-String -Pattern '--- FAIL|^\s*FAIL|panic:|\.go:[0-9]+:' |

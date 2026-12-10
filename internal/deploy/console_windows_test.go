@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -137,11 +138,68 @@ func fakeMavenHome(t *testing.T) string {
 	return dir
 }
 
+// consoleWindowsDetectable 这台机器上**能不能观察到**新分配的可见控制台窗口。
+//
+// 为什么必须先探测：
+//
+// GitHub Actions 的 Windows runner 没有交互桌面 —— 新分配的控制台窗口
+// 既不「可见」，也不在 EnumWindows 的枚举范围里。这种环境里：
+//   - 反向对照用例必然失败（它要求必须看得到窗口）→ 把发版流水线整条卡死；
+//   - 正向用例必然「通过」（它断言 0 个窗口）→ 那是假绿，什么也证明不了。
+//
+// 所以这种环境下两个用例都该跳过，而不是一个红一个绿。
+//
+// 只探测一次：两个用例共用同一个结论，省掉重复等待。
+var (
+	consoleDetectOnce sync.Once
+	consoleDetectOK   bool
+)
+
+// consoleWindowsDetectable 探测结果缓存起来，第二次调用直接复用。
+func consoleWindowsDetectable(t *testing.T) bool {
+	t.Helper()
+	consoleDetectOnce.Do(func() {
+		consoleDetectOK = probeConsoleWindows(t)
+	})
+	return consoleDetectOK
+}
+
+// probeConsoleWindows 故意让子进程分配一个新控制台，看能不能观察到它。
+//
+// 观察不到就说明这台机器没有交互桌面（CI runner 就是这样）。
+func probeConsoleWindows(t *testing.T) bool {
+	t.Helper()
+	home := fakeMavenHome(t)
+	cmd, err := buildMavenCmd(context.Background(), store.Settings{MavenHome: home}, "")
+	if err != nil {
+		return false
+	}
+	// 故意去掉 HideWindow，只留 CREATE_NEW_CONSOLE：让子进程分配一个**可见**的新控制台。
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: createNewConsole,
+	}
+	before := visibleWindowOwners()
+	if err := cmd.Start(); err != nil {
+		return false
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	return watchChildWindows(before, uint32(cmd.Process.Pid), 3*time.Second) > 0
+}
+
 // TestMavenCmdDoesNotOpenConsoleWindow 验证 Maven 打包期间不会弹出 cmd 黑框。
 //
 // 背景：exe 是 GUI 子系统进程（自身无控制台），子进程默认会另开一个可见的
 // 控制台窗口。必须显式设置 CREATE_NO_WINDOW。
 func TestMavenCmdDoesNotOpenConsoleWindow(t *testing.T) {
+	// 这台机器根本观察不到可见窗口的话，这个用例必然通过 —— 那是假绿，
+	// 证明不了任何东西。跳过比假绿好。
+	if !consoleWindowsDetectable(t) {
+		t.Skip("这台机器观察不到新分配的可见控制台窗口（没有交互桌面），本用例在这里证明不了任何事")
+	}
+
 	home := fakeMavenHome(t)
 	cmd, err := buildMavenCmd(context.Background(), store.Settings{MavenHome: home}, "")
 	if err != nil {
@@ -176,6 +234,12 @@ func TestMavenCmdDoesNotOpenConsoleWindow(t *testing.T) {
 // TestVisibleWindowDetectionWorks 是反向对照：故意让子进程分配一个新控制台，
 // 证明上面的检测手段确实能发现窗口（否则上面的用例等于没测）。
 func TestVisibleWindowDetectionWorks(t *testing.T) {
+	// 观察不到可见窗口的环境（CI runner）里，这个用例只会恒定失败 ——
+	// 12-07 和 12-09 各把发版流水线卡死过一次。跳过，别挡着别人发版。
+	if !consoleWindowsDetectable(t) {
+		t.Skip("这台机器观察不到新分配的可见控制台窗口（没有交互桌面），反向对照在这里没法成立")
+	}
+
 	home := fakeMavenHome(t)
 	cmd, err := buildMavenCmd(context.Background(), store.Settings{MavenHome: home}, "")
 	if err != nil {
