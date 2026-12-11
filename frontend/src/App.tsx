@@ -3,6 +3,7 @@ import { API, errText, onEvent } from './api'
 import type {
   AppItem,
   BranchCheck,
+  BuildDiag,
   DeployFailure,
   DeployMode,
   DialogState,
@@ -135,6 +136,13 @@ export default function App() {
   // 放在 ref 里是因为 deploy:done 的回调是闭包，拿不到最新的 state。
   const deployTargetRef = useRef<{ appId: number; appName: string; mode: DeployMode } | null>(null)
   const [failure, setFailure] = useState<DeployFailure | null>(null)
+  /**
+   * 上一次构建失败的诊断结论（后端从 Maven 输出里提炼的）。
+   *
+   * 单独存一份是为了渲染「构建失败诊断」卡片 ——
+   * Maven 几千行输出里翻错误太慢（用户 12-11）。
+   */
+  const [buildDiag, setBuildDiag] = useState<BuildDiag | null>(null)
   const toastSeq = useRef(0)
   const [toasts, setToasts] = useState<ToastItem[]>([])
 
@@ -314,6 +322,7 @@ export default function App() {
         }
         // 新的一轮开始，上一次的失败信息就没意义了。
         setFailure(null)
+        setBuildDiag(null)
       },
     )
 
@@ -384,12 +393,20 @@ export default function App() {
       setDialog({ type: 'history' })
     })
 
+    // 打包失败时后端发这个事件 —— 里面是提炼好的诊断结论
+    // （哪一阶段、哪个文件第几行、这属于哪类问题、怎么改）。
+    const offDiag = onEvent('deploy:diag', (d: BuildDiag) => {
+      if (!d || typeof d.stageText !== 'string') return
+      setBuildDiag(d)
+    })
+
     return () => {
       offLog()
       offProgress()
       offStart()
       offDone()
       offOpenHistory()
+      offDiag()
     }
   }, [])
 
@@ -1075,6 +1092,8 @@ export default function App() {
             onClear={() => setLogs([])}
             focusSearchSignal={logSearchSignal}
             failure={failure}
+            buildDiag={buildDiag}
+            onDismissDiag={() => setBuildDiag(null)}
             onRetry={retryLastFailure}
             onCopyError={copyFailure}
             onExportLogs={(text) => {

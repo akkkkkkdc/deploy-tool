@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { filterLogs } from '../lib/logFilter'
-import type { DeployFailure, DeployMode, LogLevel, LogLine } from '../types'
+import type { BuildDiag, DeployFailure, DeployMode, LogLevel, LogLine } from '../types'
+import BuildDiagCard from './BuildDiagCard'
 import { IconCheck, IconCopy, IconDownload, IconRefresh, IconSearch, IconStop, IconTrash, IconX } from './Icon'
 
 /** 部署步骤条。 */
@@ -127,6 +128,15 @@ interface Props {
   onExportLogs: (text: string) => void
   /** 上一次部署的失败信息（没有失败时为 null）。 */
   failure: DeployFailure | null
+  /**
+   * 构建失败诊断（后端从 Maven 输出里提炼的）。
+   *
+   * 有值就渲染一张「构建失败诊断」卡片：哪一阶段、哪个文件第几行、
+   * 这属于哪类问题、怎么改 —— 不用在几千行日志里翻。
+   */
+  buildDiag?: BuildDiag | null
+  /** 关掉诊断卡片。 */
+  onDismissDiag?: () => void
   /** 失败后重试（按上次的应用与模式再来一遍）。 */
   onRetry: () => void
   /** 复制失败原因 + 最近几行日志。 */
@@ -467,6 +477,11 @@ export default function Console(p: Props) {
           style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
         />
       </div>
+
+      {/* 构建失败诊断卡片 —— 打包失败时直接摆在日志上方（用户 12-11）。 */}
+      {p.buildDiag && (
+        <BuildDiagCard diag={p.buildDiag} onClose={() => p.onDismissDiag?.()} />
+      )}
 
       <div className="log" ref={boxRef} onScroll={onScroll} role="log" aria-label="部署日志">
         {visible.length === 0 ? (

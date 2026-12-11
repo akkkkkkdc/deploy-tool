@@ -147,6 +147,12 @@ type Options struct {
 
 	Log      Logger
 	Progress Progress
+
+	// OnDiag 打包失败时回调一次，把诊断结论（失败阶段、错误位置、知识点）交给上层。
+	//
+	// 上层（桌面端）拿它渲染一张「构建失败诊断」卡片 ——
+	// Maven 输出动辄几千行，光在日志里翻太慢（用户 12-11）。
+	OnDiag func(*BuildDiag)
 }
 
 // Result 部署结果。
@@ -397,16 +403,28 @@ func Run(ctx context.Context, opt Options) Result {
 		scan := bufio.NewScanner(stdout)
 		scan.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 		cancelled := false
+		// 最近若干行输出 —— 打包失败时用来提炼「到底哪错了」。
+		//
+		// 只留最近的：Maven 的错误总是在最后面，前面几万行 INFO 没有用。
+		var tail []string
+		// 解码器：整段输出按同一个编码解（UTF-8 还是 GBK，见 consoleenc.go）。
+		dec := &consoleDecoder{}
 		for scan.Scan() {
 			if ctx.Err() != nil {
 				cancelled = true
 				break
 			}
-			line := strings.TrimRight(scan.Text(), "\r")
+			// 中文 Windows 上 javac 的报错是 GBK 字节 —— 不解码就是一片乱码
+			// （用户 12-11 贴了一屏「ĳЩ�����ļ�ʹ�û」）。
+			line := strings.TrimRight(dec.Decode(scan.Bytes()), "\r")
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
 			logf("cmd", "  %s", line)
+			tail = append(tail, line)
+			if len(tail) > buildLogTailLines {
+				tail = tail[len(tail)-buildLogTailKeep:]
+			}
 		}
 		if cancelled {
 			// 取消时这三件事缺一不可：
@@ -425,6 +443,16 @@ func Run(ctx context.Context, opt Options) Result {
 			return cancelDeploy()
 		}
 		if waitErr != nil {
+			// 提炼失败原因：几千行 Maven 输出压成「哪一阶段、哪个文件第几行、怎么改」。
+			if d := AnalyzeBuildFailure(tail); d != nil {
+				if opt.OnDiag != nil {
+					opt.OnDiag(d)
+				}
+				for _, l := range d.Format() {
+					logf("err", "%s", l)
+				}
+				return fail(log, progress, curPhase, "Maven 打包失败：%s（详见上方「构建失败诊断」）", d.Summary())
+			}
 			return fail(log, progress, curPhase, "Maven 打包失败（退出码 %v）", waitErr)
 		}
 		logf("ok", "[%d/%d] Maven 打包完成", step, totalSteps)
@@ -887,6 +915,13 @@ func probeBudget(sec int) time.Duration {
 }
 
 // ─── Maven ───────────────────────────────────────────────────────────────────
+
+const (
+	// buildLogTailLines 打包失败时保留多少行输出用来诊断。
+	buildLogTailLines = 6000
+	// buildLogTailKeep 超过上限时保留最近多少行。
+	buildLogTailKeep = 4000
+)
 
 // mavenArgs 拼出 Maven 的参数。
 //

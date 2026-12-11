@@ -943,6 +943,11 @@ func (a *App) StartDeploy(appID int, mode string, rollbackVersion string) error 
 			Progress: func(pct int, phase string) {
 				runtime.EventsEmit(a.ctx, "deploy:progress", DeployProgressEvent{Pct: pct, Phase: phase})
 			},
+			// 打包失败时把诊断结论单独发一个事件 ——
+			// 前端渲染成「构建失败诊断」卡片，不用在几千行日志里翻。
+			OnDiag: func(d *deploy.BuildDiag) {
+				runtime.EventsEmit(a.ctx, "deploy:diag", d)
+			},
 		})
 
 		status := deployStatus(result)

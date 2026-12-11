@@ -230,6 +230,65 @@ export interface LogLine {
   ts: string
 }
 
+/**
+ * 构建失败诊断（后端从 Maven 输出里提炼出来的）。
+ *
+ * Maven 动辄几千行输出，光在日志里翻太慢 —— 这份结构化结论
+ * 让「哪一阶段、哪个文件第几行、怎么改」一眼可见。
+ */
+export interface BuildDiag {
+  /** 失败阶段标识（compile / testCompile / resources / package / deps …）。 */
+  stage: string
+  /** 阶段的中文说明。 */
+  stageText: string
+  /** 错误总数。 */
+  errorCount: number
+  /** 错误集中出现的文件。 */
+  files: DiagFile[]
+  /** 关键错误条目。 */
+  items: DiagItem[]
+  /** 通用建议。 */
+  hints: string[]
+  /** 命中的内置知识点。 */
+  knowledge: DiagKB[]
+}
+
+/** 诊断里出现的一个文件。 */
+export interface DiagFile {
+  /** 绝对路径。 */
+  path: string
+  /** 这个文件里有多少处错误。 */
+  count: number
+  /** 出错的行号。 */
+  lines?: number[]
+}
+
+/** 一条编译错误。 */
+export interface DiagItem {
+  /** 出错文件（绝对路径）。 */
+  file: string
+  /** 行号（0 = 没解析出来）。 */
+  line: number
+  /** 列号（0 = 没解析出来）。 */
+  col: number
+  /** 错误正文。 */
+  msg: string
+  /** 错误类别（constructor / symbol / package …）。 */
+  kind: string
+  /** 错误下面的补充行（「需要: …」「找到: …」）。 */
+  detail?: string[]
+}
+
+/** 一条内置知识点。 */
+export interface DiagKB {
+  /** 标题：这属于哪一类问题。 */
+  title: string
+  /** 为什么会出现。 */
+  why: string
+  /** 怎么办，一条一条。 */
+  how?: string[]
+}
+
 /** 上一次部署的失败信息（「重试」「复制错误」用）。 */
 export interface DeployFailure {
   /** 出错的应用 id（0 = 不知道）。 */
