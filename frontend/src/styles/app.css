@@ -1663,6 +1663,35 @@ mark.hit {
   flex: 0 0 auto;
 }
 
+/* 徽标右边的小刷新键 —— 手动重读一次本地分支（用户 12-11：
+   他在 IDE 里切了分支，界面还挂着上次的分支名）。 */
+.branch-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  transition:
+    color 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.branch-refresh:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.branch-refresh:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* ── 部署分支下拉面板 ────────────────────────────────────────────
    分支动辄几十个，普通菜单装不下（用户 12-08 13:37 的截图：
    菜单顶部被顶出屏幕、分支只显示了一部分）。

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { API, errText } from '../api'
 import type {
   AppItem,
@@ -294,50 +294,56 @@ function BranchPicker({ app, onBranchChanged }: { app: AppItem; onBranchChanged?
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [err, setErr] = useState('')
   const chipRef = useRef<HTMLButtonElement | null>(null)
+  // 最后一次读分支的时间 —— 刚读过就别重复读（比如刚点开过菜单）。
+  const lastReadRef = useRef(0)
 
-  // 换应用 / 换本地路径就重读一次分支列表。
-  useEffect(() => {
-    const p = (app.localProjectPath ?? '').trim()
-    if (!p) {
-      setInfo(null)
-      return
-    }
-    let cancelled = false
-    setBusy(true)
-    API.listBranches(p)
-      .then((i) => {
-        if (!cancelled) setInfo(i)
-      })
-      .catch(() => {
-        if (!cancelled) setInfo(null)
-      })
-      .finally(() => {
-        if (!cancelled) setBusy(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [app.id, app.localProjectPath])
+  const path = (app.localProjectPath ?? '').trim()
 
   // reload 重读一次本地分支。
   //
   // 打开菜单的时候一定要重读一遍：用户可能刚在 IDE 里切了分支，
   // 界面上还挂着上一次读到的「当前分支」—— 选错分支上线是很疼的事。
-  const reload = async () => {
-    const p = (app.localProjectPath ?? '').trim()
-    if (!p) {
+  const reload = useCallback(async () => {
+    if (!path) {
       setInfo(null)
       return
     }
     setBusy(true)
+    lastReadRef.current = Date.now()
     try {
-      setInfo(await API.listBranches(p))
+      setInfo(await API.listBranches(path))
     } catch {
       setInfo(null)
     } finally {
       setBusy(false)
     }
-  }
+  }, [path])
+
+  // 换应用 / 换本地路径就重读一次分支列表。
+  useEffect(() => {
+    void reload()
+  }, [reload])
+
+  // 窗口重新拿到焦点时重读一次分支（用户 12-11）。
+  //
+  // 他在 IDE 里切了分支，切回来看，徽标还挂着上次的分支名 ——
+  // 程序自己不会切本地分支（跨分支打包是导出副本，不动工作目录），
+  // 所以这里只管「用户在别处切了」这种情况：切回来时自动跟上。
+  useEffect(() => {
+    const onFocus = () => {
+      if (Date.now() - lastReadRef.current < 1500) return
+      void reload()
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') onFocus()
+    }
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [reload])
 
   const list = info?.branches ?? []
   const current = info?.current ?? ''
@@ -375,7 +381,9 @@ function BranchPicker({ app, onBranchChanged }: { app: AppItem; onBranchChanged?
         title={
           differs
             ? `本地当前在「${current}」分支上，和这里选的不一样 —— 部署时会先问一遍`
-            : '点一下选择打包时用的分支'
+            : current
+              ? `本地当前在「${current}」分支上 —— 点一下选择打包时用的分支`
+              : '点一下选择打包时用的分支'
         }
         // 故意**不写** aria-haspopup="menu"：
         // 带了这个属性，WebView2 会把这个按钮当成「弹出按钮」暴露给 UIA ——
@@ -387,6 +395,16 @@ function BranchPicker({ app, onBranchChanged }: { app: AppItem; onBranchChanged?
         <IconBranch size={12} />
         {effective || '未指定'}
         <IconChevron size={11} className="chev" />
+      </button>
+      {/* 手动重读一次本地分支 —— 用户在 IDE 里切了分支、界面没跟上的时候点它。 */}
+      <button
+        className="branch-refresh"
+        onClick={() => void reload()}
+        disabled={busy || !path}
+        title="重新读一次本地分支（你在 IDE 里切了分支后，点这个）"
+        aria-label="刷新分支"
+      >
+        <IconRefresh size={12} />
       </button>
       {err && <span className="branch-warn">{err}</span>}
       {menu && (
